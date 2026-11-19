@@ -1,0 +1,21 @@
+import { defineComponent } from 'vue'
+import { closeWindow, minimizeWindow, toggleMaximizeWindow } from '@/api/window'
+import brandAvatar from '@/assets/nono/brand-avatar.webp'
+
+// 自绘标题栏：左边品牌和设置，右边三颗窗口按钮；整条可拖动窗口
+export default defineComponent({
+  name: 'TitleBar',
+  setup() {
+    // 窗口按钮失败（窗口正在关闭）时没有可补救的操作，忽略即可
+    const onMinimize = (): void => {
+      minimizeWindow().catch(() => undefined)
+    }
+    const onToggleMaximize = (): void => {
+      toggleMaximizeWindow().catch(() => undefined)
+    }
+    const onClose = (): void => {
+      closeWindow().catch(() => undefined)
+    }
+    return { brandAvatar, onMinimize, onToggleMaximize, onClose }
+  }
+})
