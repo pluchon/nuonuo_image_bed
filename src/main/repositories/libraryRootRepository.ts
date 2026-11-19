@@ -1,6 +1,6 @@
 import { and, asc, eq } from 'drizzle-orm'
 import { getDatabase } from '../db/client'
-import { libraryRoot } from '../db/schema'
+import { imageFile, libraryRoot } from '../db/schema'
 
 export type LibraryRootEntity = typeof libraryRoot.$inferSelect
 export type NewLibraryRoot = typeof libraryRoot.$inferInsert
@@ -19,6 +19,39 @@ export async function findActiveRootsByKind(kind: LibraryRootEntity['kind']): Pr
     .from(libraryRoot)
     .where(and(eq(libraryRoot.deleteState, 0), eq(libraryRoot.kind, kind)))
     .orderBy(asc(libraryRoot.id))
+}
+
+// 按 id 查未删除的目录
+export async function findActiveRootById(id: number): Promise<LibraryRootEntity | undefined> {
+  const { db } = getDatabase()
+  const [row] = await db
+    .select()
+    .from(libraryRoot)
+    .where(and(eq(libraryRoot.id, id), eq(libraryRoot.deleteState, 0)))
+    .limit(1)
+  return row
+}
+
+// 改目录位置（源目录“重新选择”、类目录位置变了）
+export async function updateRootPath(id: number, path: string): Promise<LibraryRootEntity> {
+  const { db } = getDatabase()
+  const [row] = await db.update(libraryRoot).set({ path }).where(eq(libraryRoot.id, id)).returning()
+  return row
+}
+
+// 记下目录最近一次完整扫描完成的时间
+export async function updateRootLastScan(id: number, at: Date): Promise<void> {
+  const { db } = getDatabase()
+  await db.update(libraryRoot).set({ lastScanAt: at }).where(eq(libraryRoot.id, id))
+}
+
+// 从图库移除一个目录：目录和它下面的文件记录都逻辑删除（磁盘上的文件不动；图片记录和标签保留，重新导入后按哈希认回）
+export async function removeRootWithFiles(id: number): Promise<void> {
+  const { db } = getDatabase()
+  await db.transaction(async (tx) => {
+    await tx.update(imageFile).set({ deleteState: 1 }).where(and(eq(imageFile.rootId, id), eq(imageFile.deleteState, 0)))
+    await tx.update(libraryRoot).set({ deleteState: 1 }).where(eq(libraryRoot.id, id))
+  })
 }
 
 // 新增目录
