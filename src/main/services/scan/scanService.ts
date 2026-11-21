@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs'
+import { readdir, readFile } from 'node:fs/promises'
+import { cpus } from 'node:os'
 import { join } from 'node:path'
 import type { ScanProgressVO, ScanResultVO, ScanStateVO } from '@shared/api'
 import { BizError } from '../../common/bizError'
 import { getLogger } from '../../common/logger'
 import { isWithin, pathKey } from '../../common/pathUtil'
 import {
-  findImagesWithOtherNormalFile,
   findScanRowsByRoot,
   insertImageFile,
   softDeleteImageFiles,
@@ -31,13 +32,14 @@ import {
 import { ensureCategoryRoot } from '../categoryHome'
 import { getSettings } from '../settingsService'
 import { shouldProcess } from './formats'
-import { analyzeImage, hashFile } from './imageProbe'
+import { analyzeImage, hashBuffer, hashFile, READ_ONCE_LIMIT } from './imageProbe'
 import { RootUnavailableError, walkRoot, type WalkedFile, type WalkResult } from './walker'
 
 const log = getLogger('scan')
 
-// 同时处理的文件数：读盘和 sharp 都是异步的，2 路就能占满，再多会拖慢整机
-const WORKERS = 2
+// 同时处理的文件数：每路 sharp 只用 1 个线程，按核数取 2–4 路（16 核的机器 4 路，只占四分之一的核，整机不卡）。
+// 实测 3000×2000 照片：2 路约 30 ms/张，读一次 + 4 路约 11 ms/张
+export const WORKERS = Math.min(4, Math.max(2, Math.floor(cpus().length / 4)))
 // 进度推送的最小间隔（毫秒）
 const PUSH_INTERVAL = 150
 // 批量更新时一次最多带多少个 id
@@ -262,6 +264,8 @@ async function scanRoot(plan: RootPlan): Promise<RootOutcome> {
   const byKey = new Map(rows.map((r) => [pathKey(r.relPath), r]))
   // 刚删除、还在撤销窗口里等着进回收站的文件：不能当成新文件再登记一遍
   const hidden = new Set((await findHiddenRelPaths(root.id)).map(pathKey))
+  // 缩略图文件夹里现有的文件：记着“已生成”但文件没了（手动清过缓存）的，当成变了的文件重新登记，补回缩略图
+  const thumbs = new Set(await readdir(config!.thumbsDir).catch(() => [] as string[]))
   // 磁盘上还在的文件（含这次按设置不处理的、读不了的）：它们的记录不能当成“不见了”
   const present = new Set([...walk.files.map((f) => pathKey(f.relPath)), ...walk.unreadableFiles.map(pathKey)])
   const reappeared: number[] = []
@@ -275,7 +279,7 @@ async function scanRoot(plan: RootPlan): Promise<RootOutcome> {
       try {
         if (!row && hidden.has(pathKey(file.relPath))) {
           // 等着进回收站的文件：不登记，计入已处理
-        } else if (row && isUnchanged(row, file)) {
+        } else if (row && isUnchanged(row, file) && (row.thumbReady !== THUMB_READY || thumbs.has(`${row.hash}.webp`))) {
           if (row.status !== 'NORMAL') {
             reappeared.push(row.id)
           }
@@ -306,8 +310,10 @@ function isUnchanged(row: ScanFileRow, file: WalkedFile): boolean {
 // 登记一个新文件或内容变了的文件：算哈希，按哈希找或建图片，缺缩略图就补，再写文件记录
 async function registerFile(root: LibraryRootEntity, file: WalkedFile, row: ScanFileRow | undefined): Promise<void> {
   const abs = join(root.path, file.relPath)
-  const hash = await hashFile(abs)
-  const img = await ensureImage(hash, abs, file)
+  // 一般大小的文件只读一次：同一份内容算哈希、解码、写缩略图
+  const data = file.size <= READ_ONCE_LIMIT ? await readFile(abs) : null
+  const hash = data ? hashBuffer(data) : await hashFile(abs)
+  const img = await ensureImage(hash, abs, file, data)
   if (row) {
     await updateImageFileContent(row.id, { imageId: img.id, relPath: file.relPath, mtime: file.mtime })
   } else {
@@ -316,14 +322,14 @@ async function registerFile(root: LibraryRootEntity, file: WalkedFile, row: Scan
 }
 
 // 按哈希找图片；没有就解析后新建。已有的图片缺缩略图（文件被清掉或上次失败）时重新生成
-async function ensureImage(hash: string, abs: string, file: WalkedFile): Promise<ImageEntity> {
+async function ensureImage(hash: string, abs: string, file: WalkedFile, data: Buffer | null): Promise<ImageEntity> {
   const thumbPath = join(config!.thumbsDir, `${hash}.webp`)
   const existing = await findImageByHash(hash)
   if (existing && existing.thumbReady === THUMB_READY && existsSync(thumbPath)) {
     return existing
   }
   const needThumb = existsSync(thumbPath) ? null : thumbPath
-  const info = await analyzeImage(abs, file.format, needThumb)
+  const info = await analyzeImage(abs, file.format, needThumb, data)
   const thumbReady = needThumb === null || info.thumbnail ? THUMB_READY : THUMB_FAILED
   const analysis = { width: info.width, height: info.height, exif: info.exif, takenAt: info.takenAt, thumbReady }
   if (existing) {
@@ -333,7 +339,8 @@ async function ensureImage(hash: string, abs: string, file: WalkedFile): Promise
   return insertImageOrGet({ contentHash: hash, format: file.format, byteSize: file.size, ...analysis })
 }
 
-// 对账：记录里有、磁盘上没有的文件。所在子目录读不了的不动；同一内容在别处还有正常位置的（被移动或改名了）删掉这条记录；其余标成“不见了”
+// 对账：记录里有、磁盘上没有的文件，从图库里去掉（逻辑删除这条文件记录）。所在子目录读不了的不动（目录离线另有提示）。
+// 图片本身（名字、标签）留着：文件放回来（从回收站还原）后再扫描，按内容哈希认回来
 async function reconcileMissing(rows: ScanFileRow[], present: Set<string>, unreadableDirs: string[]): Promise<void> {
   const gone = rows.filter(
     (r) => !present.has(pathKey(r.relPath)) && !unreadableDirs.some((d) => isWithin(d, r.relPath))
@@ -341,16 +348,11 @@ async function reconcileMissing(rows: ScanFileRow[], present: Set<string>, unrea
   if (gone.length === 0) {
     return
   }
-  const goneIds = gone.map((r) => r.id)
-  const elsewhere = await findImagesWithOtherNormalFile(
-    [...new Set(gone.map((r) => r.imageId))],
-    goneIds
+  await chunked(
+    gone.map((r) => r.id),
+    softDeleteImageFiles
   )
-  const moved = gone.filter((r) => elsewhere.has(r.imageId)).map((r) => r.id)
-  const missing = gone.filter((r) => !elsewhere.has(r.imageId) && r.status !== 'MISSING').map((r) => r.id)
-  await chunked(moved, softDeleteImageFiles)
-  await chunked(missing, (ids) => updateImageFileStatus(ids, 'MISSING'))
-  log.info(`对账：${moved.length} 条移到了别处，${missing.length} 条找不到`)
+  log.info(`对账：${gone.length} 个文件已经不在磁盘上，从图库里去掉`)
 }
 
 // 分批执行，避免一条 SQL 带太多参数

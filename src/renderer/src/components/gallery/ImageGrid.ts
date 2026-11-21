@@ -2,11 +2,11 @@ import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, w
 import type { GalleryItemVO } from '@shared/api'
 import { thumbUrl } from '@/api/gallery'
 import { useGalleryStore } from '@/stores/gallery'
-import { usePickerStore } from '@/stores/picker'
 import { useSettingsStore } from '@/stores/settings'
 import { useTransferStore } from '@/stores/transfer'
 import { useViewerStore } from '@/stores/viewer'
 import { groupConsecutive, layoutRows, monthKey, monthLabel, TILE_GAP, type LayoutRow } from '@/utils/gridLayout'
+import GridScrollbar from './GridScrollbar.vue'
 
 // 一个月份分组（不分组时只有一组，没有标题）
 export interface GridGroup {
@@ -18,17 +18,17 @@ export interface GridGroup {
   rows: LayoutRow[]
 }
 
-// 网格右侧留白和每行左右的内边距（照原型）
-const GRID_PAD_RIGHT = 2
+// 网格右侧给自绘滚动条留的窄边（和 ImageGrid.scss 的 padding-right 一致）和每行左右的内边距
+const GRID_PAD_RIGHT = 14
 const ROW_PAD_X = 2
 
 // 图片网格：按月分组、固定行高排版、单选 / Ctrl / Shift 多选、键盘移动、Ctrl + 滚轮换档
 export default defineComponent({
   name: 'ImageGrid',
+  components: { GridScrollbar },
   setup() {
     const gallery = useGalleryStore()
     const settings = useSettingsStore()
-    const picker = usePickerStore()
     const viewer = useViewerStore()
     const transfer = useTransferStore()
     const gridRef = ref<HTMLElement | null>(null)
@@ -116,10 +116,10 @@ export default defineComponent({
       gallery.zoomBy(e.deltaY < 0 ? -1 : 1)
     }
 
-    // 把某张图滚到看得见的位置
-    const reveal = (id: number): void => {
+    // 把某张图滚到看得见的位置：单按一下平滑滚过去，按住不放连续跳时直接到位（平滑滚动会跟不上）
+    const reveal = (id: number, smooth = false): void => {
       void nextTick(() => {
-        gridRef.value?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' })
+        gridRef.value?.querySelector(`[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest', behavior: smooth ? 'smooth' : 'auto' })
       })
     }
 
@@ -146,7 +146,7 @@ export default defineComponent({
     // 网格的键盘操作；焦点在输入框里或对话框开着时不处理
     const onKey = (e: KeyboardEvent): void => {
       const el = e.target as HTMLElement | null
-      if (viewer.open || settings.dialogOpen || picker.open || gallery.deleteAsk || transfer.mode || (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable))) {
+      if (viewer.open || settings.dialogOpen || gallery.deleteAsk || transfer.mode || (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable))) {
         return
       }
       // Delete：删除选中的图（走确认）
@@ -172,11 +172,14 @@ export default defineComponent({
         next = order[Math.min(order.length - 1, Math.max(0, i + (e.key === 'ArrowLeft' ? -1 : 1)))]
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         next = verticalNeighbor(cur, e.key === 'ArrowUp' ? -1 : 1)
+      } else if (e.key === 'Home' || e.key === 'End') {
+        // Home / End：跳到第一张、最后一张
+        next = e.key === 'Home' ? order[0] : order[order.length - 1]
       } else if (e.key === 'Escape') {
         gallery.collapse()
         return
-      } else if (e.key === 'Enter') {
-        // Enter：打开大图（看的是详情面板那张）；焦点在别的按钮上时让按钮自己处理
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        // Enter / 空格：打开大图（看的是详情面板那张；空格再按一次关掉，像“快速预览”）；焦点在别的按钮上时让按钮自己处理
         if (el && (el.tagName === 'BUTTON' || el.tagName === 'A') && !el.classList.contains('tile')) {
           return
         }
@@ -193,7 +196,7 @@ export default defineComponent({
       e.preventDefault()
       if (next !== null) {
         gallery.selectOne(next)
-        reveal(next)
+        reveal(next, !e.repeat)
       }
     }
 

@@ -1,4 +1,4 @@
-import { and, eq, inArray, ne, notInArray } from 'drizzle-orm'
+import { and, eq, inArray, ne } from 'drizzle-orm'
 import { getDatabase } from '../db/client'
 import { image, imageFile } from '../db/schema'
 
@@ -13,6 +13,8 @@ export interface ScanFileRow {
   status: ImageFileEntity['status']
   byteSize: number
   thumbReady: number
+  // 图片内容哈希（缩略图文件名）
+  hash: string
 }
 
 // 某个目录下全部未删除的文件记录（含 MISSING；DELETED 是用户自己删进回收站的，不参与对账）
@@ -26,7 +28,8 @@ export async function findScanRowsByRoot(rootId: number): Promise<ScanFileRow[]>
       mtime: imageFile.mtime,
       status: imageFile.status,
       byteSize: image.byteSize,
-      thumbReady: image.thumbReady
+      thumbReady: image.thumbReady,
+      hash: image.contentHash
     })
     .from(imageFile)
     .innerJoin(image, eq(image.id, imageFile.imageId))
@@ -64,24 +67,4 @@ export async function softDeleteImageFiles(ids: number[]): Promise<void> {
   }
   const { db } = getDatabase()
   await db.update(imageFile).set({ deleteState: 1 }).where(inArray(imageFile.id, ids))
-}
-
-// 这些图片里，哪些在给定记录之外还有正常的文件位置
-export async function findImagesWithOtherNormalFile(imageIds: number[], excludeFileIds: number[]): Promise<Set<number>> {
-  if (imageIds.length === 0) {
-    return new Set()
-  }
-  const { db } = getDatabase()
-  const rows = await db
-    .selectDistinct({ imageId: imageFile.imageId })
-    .from(imageFile)
-    .where(
-      and(
-        inArray(imageFile.imageId, imageIds),
-        eq(imageFile.deleteState, 0),
-        eq(imageFile.status, 'NORMAL'),
-        excludeFileIds.length > 0 ? notInArray(imageFile.id, excludeFileIds) : undefined
-      )
-    )
-  return new Set(rows.map((r) => r.imageId))
 }

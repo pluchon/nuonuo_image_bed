@@ -329,6 +329,9 @@ export default defineComponent({
               title: '浏览与选择',
               rows: [
                 kbd('打开大图', ['Enter']),
+                kbd('快速预览', ['空格']),
+                kbd('第一张 / 最后一张', ['Home', 'End']),
+                kbd('搜索', ['Ctrl', 'F']),
                 kbd('上一张 / 下一张', ['←', '→']),
                 kbd('上一行 / 下一行', ['↑', '↓']),
                 kbd('多选', ['Ctrl', '点击']),
@@ -338,6 +341,9 @@ export default defineComponent({
                 kbd('删除', ['Delete']),
                 kbd('缩略图大小', ['Ctrl', '滚轮']),
                 kbd('大图缩放', ['Ctrl', '滚轮']),
+                kbd('大图放大 / 缩小', ['+', '−']),
+                kbd('适应窗口 / 原始大小', ['0', '1']),
+                kbd('切换原始大小', ['双击大图']),
                 kbd('关闭弹窗', ['Esc'])
               ]
             }

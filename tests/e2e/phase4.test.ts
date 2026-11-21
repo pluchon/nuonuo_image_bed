@@ -4,7 +4,7 @@ import sharp from 'sharp'
 import type { Page } from 'playwright'
 import { afterEach, describe, expect, it } from 'vitest'
 import { closeLeftoverApps, freshCase, launchApp, setAppearance, shot } from './support/app'
-import { pickFolder } from './support/picker'
+import { importFolder } from './support/picker'
 
 afterEach(async () => {
   await closeLeftoverApps()
@@ -61,9 +61,7 @@ describe('第四阶段：图片网格', () => {
     }
 
     const { app, page } = await launchApp(dirs)
-    await page.click('.gallery__pick')
-    await pickFolder(page, source)
-    await page.click('.folder-pick__confirm')
+    await importFolder(app, page, source)
     await page.waitForSelector('.app-toast:has-text("扫描完成")', { timeout: 90_000 })
     await page.waitForFunction(() => document.querySelectorAll('.tile').length === 22)
 
@@ -71,6 +69,9 @@ describe('第四阶段：图片网格', () => {
     const months = await page.locator('.image-grid__title').allTextContents()
     const now = new Date()
     expect(months).toEqual([`${now.getFullYear()} 年 ${now.getMonth() + 1} 月`])
+    // 等详情面板滑入完、网格按最终宽度排好再量
+    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'))
+    await page.waitForTimeout(100)
     const rowsAligned = await page.evaluate(() => {
       const rows = [...document.querySelectorAll<HTMLElement>('.image-grid__row')]
       return rows.slice(0, -1).map((r) => {

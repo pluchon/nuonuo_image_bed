@@ -70,7 +70,15 @@
     background: var(--viewer-stage);
     border: 1px solid var(--a-line2);
     overflow: hidden;
-    color: var(--c-i-9C90B3);
+    color: var(--viewer-stage-ink);
+
+    &:hover .viewer__nav {
+      opacity: 0.7;
+    }
+
+    &:hover .viewer__nav:hover {
+      opacity: 1;
+    }
   }
 
   &__nav {
@@ -82,14 +90,28 @@
     height: 38px;
     padding: 0;
     border-radius: 50%;
-    border: 1px solid var(--a-line2);
-    background: rgba(var(--w), 0.86);
-    color: var(--a-ink);
+    // 浮在近黑舞台上的淡色半透明圆钮：平时很淡，鼠标进舞台稍亮，指着它才完全显出来，不抢图片
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(6px);
+    color: rgba(255, 255, 255, 0.85);
     display: flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    box-shadow: 0 2px 8px rgba(var(--sh), 0.12);
+    opacity: 0.35;
+    transition:
+      opacity 0.2s,
+      background 0.2s;
+
+    &:hover {
+      opacity: 1;
+      background: rgba(255, 255, 255, 0.2);
+    }
+
+    &:focus-visible {
+      opacity: 1;
+    }
 
     &--prev {
       left: 12px;
@@ -113,6 +135,25 @@
     flex: none;
     display: block;
     pointer-events: none;
+
+    // 还没读完：透明，读完淡入（过渡写在行内样式里，和缩放的过渡合在一起）
+    &--wait {
+      opacity: 0;
+    }
+  }
+
+  // 原图读完之前垫着的缩略图：绝对定位在同一个位置（弹性容器里居中），大小和变换与原图一致
+  &__ph {
+    position: absolute;
+    display: block;
+    pointer-events: none;
+  }
+
+  &__pos {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--c-i-9C90B3);
+    font-variant-numeric: tabular-nums;
   }
 
   &__empty {
@@ -127,7 +168,7 @@
 
   &__empty-text {
     font-weight: 700;
-    color: var(--c-i-6E6280);
+    color: rgba(255, 255, 255, 0.8);
   }
 
   &__empty-btn {

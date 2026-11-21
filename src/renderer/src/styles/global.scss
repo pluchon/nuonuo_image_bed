@@ -50,13 +50,32 @@ body {
   --r18-row-line: rgba(194, 51, 90, 0.35);
 }
 
-// 大图舞台的衬底：浅色淡紫，深色用深衬底（不跟图片走）
+// 关着的开关：白底灰圆点（深色下是浅一层的底和描边）；开着时各自用强调色
 :root {
-  --viewer-stage: var(--c-b-F4F0FA);
+  --switch-off-track: #ffffff;
+  --switch-off-line: #ddd5ea;
+  --switch-off-knob: #b9afc9;
 }
 
 :root.dark {
-  --viewer-stage: #15121d;
+  --switch-off-track: rgba(255, 255, 255, 0.08);
+  --switch-off-line: rgba(255, 255, 255, 0.24);
+  --switch-off-knob: #a89dbb;
+}
+
+// 滑块轨道（未填充的部分）：浅色是淡灰紫，深色是一层浅白
+:root {
+  --range-track: #e6e0ef;
+}
+
+:root.dark {
+  --range-track: rgba(255, 255, 255, 0.14);
+}
+
+// 图片的衬底（详情预览、大图舞台）：不管浅色深色都用近黑，图片两边的留白不抢颜色（看图软件的通行做法）
+:root {
+  --viewer-stage: #141118;
+  --viewer-stage-ink: rgba(255, 255, 255, 0.55);
 }
 
 // 拖图片时跟手的小方块（拖动图要放在 body 下才能截到，所以写成全局样式）
@@ -87,4 +106,130 @@ body {
   font-weight: 700;
   line-height: 20px;
   text-align: center;
+}
+
+// ===== 过渡动画：只用几种，短而轻（用户定，2026-11-20：流畅优雅、不过多） =====
+// 节奏：进场 0.2–0.26 秒、退场 0.12–0.15 秒；动的是 opacity 和独立的 translate / scale 属性，不碰各组件自己的 transform
+
+// 弹窗（确认、复制移动、设置、标签分类、大图）：遮罩淡入，卡片轻轻浮起
+.nn-dlg-enter-active {
+  transition: opacity 0.2s ease;
+}
+
+.nn-dlg-leave-active {
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+}
+
+.nn-dlg-enter-from,
+.nn-dlg-leave-to {
+  opacity: 0;
+}
+
+.nn-dlg-enter-active .nn-dlg-panel {
+  transition:
+    translate 0.26s cubic-bezier(0.2, 0.9, 0.3, 1),
+    scale 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.nn-dlg-leave-active .nn-dlg-panel {
+  transition:
+    translate 0.15s ease-in,
+    scale 0.15s ease-in;
+}
+
+.nn-dlg-enter-from .nn-dlg-panel,
+.nn-dlg-leave-to .nn-dlg-panel {
+  translate: 0 8px;
+  scale: 0.97;
+}
+
+// 下拉、菜单、建议列表：淡入并从上方落下一点
+.nn-pop-enter-active {
+  transition:
+    opacity 0.16s ease,
+    translate 0.2s cubic-bezier(0.2, 0.9, 0.3, 1),
+    scale 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
+}
+
+.nn-pop-leave-active {
+  transition:
+    opacity 0.12s ease,
+    translate 0.12s ease,
+    scale 0.12s ease;
+  pointer-events: none;
+}
+
+.nn-pop-enter-from,
+.nn-pop-leave-to {
+  opacity: 0;
+  translate: 0 -4px;
+  scale: 0.98;
+}
+
+// 页面切换（图库 / 标签管理）：先淡出再淡入
+.nn-fade-enter-active {
+  transition: opacity 0.18s ease;
+}
+
+.nn-fade-leave-active {
+  transition: opacity 0.12s ease;
+}
+
+.nn-fade-enter-from,
+.nn-fade-leave-to {
+  opacity: 0;
+}
+
+// 内容一出现就淡入（换图、换设置分类、换视图后的网格、批量面板、空状态）
+@keyframes nn-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes nn-rise-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+.nn-appear {
+  animation: nn-fade-in 0.22s ease both;
+}
+
+.nn-rise {
+  animation: nn-rise-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+}
+
+// 可点的东西悬停、按下、选中时颜色和描边平滑过渡，不硬切（组件自己写了 transition 的以组件为准，选择器更具体）
+button,
+a,
+input,
+textarea,
+[role='button'],
+[role='option'],
+.el-tree-node__content {
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease,
+    scale 0.12s ease;
+}
+
+// 按钮按下时轻轻一沉，松开回弹（有确切反馈又不打扰）；缩略图卡片不沉（要拖动、双击）
+button:not(:disabled):not(.tile):active {
+  scale: 0.96;
+}
+
+// 系统开了“减少动画”：全部几乎瞬间完成（保留结束状态，不影响逻辑）
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -8,6 +8,16 @@
   }
 }
 
+// 外层：滚动区和自绘滚动条叠在一起
+.image-grid-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+// 右边留 14px 给滚动条，免得盖住卡片右上角的勾选圈
 .image-grid {
   position: relative;
   flex: 1;
@@ -17,7 +27,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 0 2px 18px 0;
+  padding: 0 14px 18px 0;
   outline: none;
 
   &__group {
@@ -102,10 +112,12 @@
     font-variant-numeric: tabular-nums;
   }
 
+  // content-visibility 会把绘制裁在行框里：上下各留出空间给悬停弹起的描边和投影，再用负外边距抵掉，图的位置不变
   &__row {
     display: flex;
     gap: 8px;
-    padding: 0 2px;
+    padding: 6px 2px 14px;
+    margin: -6px 0 -14px;
     content-visibility: auto;
   }
 }
@@ -189,6 +201,8 @@
     border-radius: 12px;
     overflow: hidden;
     background: var(--c-b-F1EEF6);
+    // 角标按缩略图自己的宽度收缩（长图很窄时不叠在一起）
+    container-type: inline-size;
 
     // 源目录找不到：用缓存的缩略图，显示成灰色
     &--offline {
@@ -201,6 +215,8 @@
     display: block;
     width: 100%;
     height: 100%;
+    // 缩略图读出来时淡入
+    animation: nn-fade-in 0.3s ease both;
     object-fit: cover;
 
     // R-18：模糊遮挡
@@ -258,6 +274,23 @@
     color: #ffffff;
     font-size: 10px;
     font-weight: 700;
+  }
+
+  // 很窄的缩略图（长图）：R-18 只留锁图标；格式标记让位给“长图”，免得和右上角的勾选圈、左下角的标记挤在一起
+  @container (max-width: 110px) {
+    &__r18 {
+      width: 20px;
+      padding: 0;
+      justify-content: center;
+    }
+
+    &__r18-text {
+      display: none;
+    }
+
+    &__badge--fmt {
+      display: none;
+    }
   }
 
   // 右下角格式、左下角“全景 / 长图”

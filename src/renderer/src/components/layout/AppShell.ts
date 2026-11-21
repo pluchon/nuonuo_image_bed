@@ -1,7 +1,6 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted } from 'vue'
 import { onFileOpDone, pathOfDropped } from '@/api/files'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
-import FolderPickDialog from '@/components/dialogs/FolderPickDialog.vue'
 import SettingsDialog from '@/components/dialogs/SettingsDialog.vue'
 import TransferDialog from '@/components/dialogs/TransferDialog.vue'
 import AppToast from '@/components/feedback/AppToast.vue'
@@ -27,7 +26,7 @@ function errText(err: unknown): string {
 // 主界面外壳：左侧导航卡片、主区（图库或标签管理）、底栏，以及各种对话框、目录右键菜单和顶部提示条（照原型主画板）
 export default defineComponent({
   name: 'AppShell',
-  components: { SideNav, GalleryView, TagsView, StatusFooter, FolderPickDialog, TransferDialog, FolderMenu, ConfirmDialog, ImageViewer, SettingsDialog, AppToast },
+  components: { SideNav, GalleryView, TagsView, StatusFooter, TransferDialog, FolderMenu, ConfirmDialog, ImageViewer, SettingsDialog, AppToast },
   setup() {
     const library = useLibraryStore()
     const scan = useScanStore()
@@ -89,6 +88,21 @@ export default defineComponent({
         toast.show(errText(err), 'error')
       }
     }
+
+    // Ctrl + F：跳到当前页面的搜索框并选中已有的字（弹窗、大图开着时不抢）
+    const onFindKey = (e: KeyboardEvent): void => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'f' || document.querySelector('[aria-modal="true"]')) {
+        return
+      }
+      const input = document.querySelector<HTMLInputElement>('.filter-bar__input, .tags-view__input')
+      if (input) {
+        e.preventDefault()
+        input.focus()
+        input.select()
+      }
+    }
+    window.addEventListener('keydown', onFindKey)
+    onBeforeUnmount(() => window.removeEventListener('keydown', onFindKey))
 
     onMounted(() => {
       void library.load()
