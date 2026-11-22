@@ -1,5 +1,7 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted } from 'vue'
 import { onFileOpDone, pathOfDropped } from '@/api/files'
+import { onRatingR18 } from '@/api/rating'
+import { onSuggested } from '@/api/look'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
 import SettingsDialog from '@/components/dialogs/SettingsDialog.vue'
 import TransferDialog from '@/components/dialogs/TransferDialog.vue'
@@ -7,6 +9,7 @@ import AppToast from '@/components/feedback/AppToast.vue'
 import ImageViewer from '@/components/gallery/ImageViewer.vue'
 import GalleryView from '@/views/gallery/GalleryView.vue'
 import TagsView from '@/views/tags/TagsView.vue'
+import AssistantView from '@/views/assistant/AssistantView.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useGalleryStore } from '@/stores/gallery'
 import { useLibraryStore } from '@/stores/library'
@@ -26,7 +29,7 @@ function errText(err: unknown): string {
 // 主界面外壳：左侧导航卡片、主区（图库或标签管理）、底栏，以及各种对话框、目录右键菜单和顶部提示条（照原型主画板）
 export default defineComponent({
   name: 'AppShell',
-  components: { SideNav, GalleryView, TagsView, StatusFooter, TransferDialog, FolderMenu, ConfirmDialog, ImageViewer, SettingsDialog, AppToast },
+  components: { SideNav, GalleryView, TagsView, AssistantView, StatusFooter, TransferDialog, FolderMenu, ConfirmDialog, ImageViewer, SettingsDialog, AppToast },
   setup() {
     const library = useLibraryStore()
     const scan = useScanStore()
@@ -44,6 +47,20 @@ export default defineComponent({
       }
     })
     onBeforeUnmount(offDone)
+    // 本地分级判出了 R-18：侧栏计数、网格模糊和详情都要跟着变
+    const offRating = onRatingR18(() => {
+      void library.load()
+      void gallery.afterEdit()
+    })
+    onBeforeUnmount(offRating)
+    // 有新的 AI 建议：侧栏计数跟着变；正在看“AI 建议”时网格也刷新
+    const offSuggested = onSuggested(() => {
+      void library.load()
+      if (viewStore.page === 'gallery' && viewStore.view === 'ai') {
+        void gallery.afterEdit()
+      }
+    })
+    onBeforeUnmount(offSuggested)
 
     // 删除类目录 / 从图库移除源目录的确认标题（照原型）
     const dangerTitle = computed(() => {

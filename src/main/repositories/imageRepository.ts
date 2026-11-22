@@ -1,4 +1,4 @@
-import { eq, inArray } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { getDatabase } from '../db/client'
 import { image } from '../db/schema'
 
@@ -52,7 +52,53 @@ export async function updateDisplayName(id: number, displayName: string | null):
 // 批量设置 R-18
 export async function updateR18(ids: number[], isR18: boolean): Promise<void> {
   const { db } = getDatabase()
-  await db.update(image).set({ isR18 }).where(inArray(image.id, ids))
+  // 手动开关过的图记成 MANUAL：本地模型以后不再改它
+  await db.update(image).set({ isR18, ratingSource: 'MANUAL' }).where(inArray(image.id, ids))
+}
+
+// 还没分级过的图（手动开关过的、缩略图没生成好的不算），先导入的先判
+// 还没分级的图：指定了 id 的（你正在看的）只在这些里找；否则最新导入的在前（老图在后台慢慢判）
+export async function findRatingCandidates(limit: number, onlyIds?: number[]): Promise<Array<{ id: number; contentHash: string }>> {
+  const { db } = getDatabase()
+  const conds = [eq(image.deleteState, 0), isNull(image.ratingSource), eq(image.thumbReady, THUMB_READY)]
+  if (onlyIds) {
+    if (onlyIds.length === 0) {
+      return []
+    }
+    conds.push(inArray(image.id, onlyIds))
+  }
+  return db
+    .select({ id: image.id, contentHash: image.contentHash })
+    .from(image)
+    .where(and(...conds))
+    .orderBy(desc(image.id))
+    .limit(limit)
+}
+
+// 还有多少张等着本地分级（进度条的分母）
+export async function countRatingCandidates(): Promise<number> {
+  const { db } = getDatabase()
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(image)
+    .where(and(eq(image.deleteState, 0), isNull(image.ratingSource), eq(image.thumbReady, THUMB_READY)))
+  return Number(row?.n ?? 0)
+}
+
+// 记下本地模型的分级；只在这张图还没被手动开关过时写（和手动操作并发时手动的赢），返回是否写入
+export async function saveModelRating(
+  id: number,
+  rating: 'UNKNOWN' | 'GENERAL' | 'SENSITIVE' | 'QUESTIONABLE' | 'EXPLICIT',
+  scores: unknown,
+  isR18: boolean
+): Promise<boolean> {
+  const { db } = getDatabase()
+  const rows = await db
+    .update(image)
+    .set({ rating, ratingScores: scores, ratingSource: 'MODEL', ...(isR18 ? { isR18: true } : {}) })
+    .where(and(eq(image.id, id), isNull(image.ratingSource)))
+    .returning({ id: image.id })
+  return rows.length > 0
 }
 
 // 只更新缩略图状态

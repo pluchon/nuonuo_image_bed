@@ -1,0 +1,284 @@
+// 本地分级：扫描完、启动后在后台给还没分级的图逐张判一遍（WD 模型，跑在单独的 utilityProcess 里）。
+// 判为明显 R-18 的直接打上（诺诺判的）；手动开关过的图永远不改。扫描进行中让路，空闲一段时间后关掉工作进程释放内存
+import { join } from 'node:path'
+import { utilityProcess, type UtilityProcess } from 'electron'
+import { getLogger } from '../../common/logger'
+import type { RatingProgressVO } from '@shared/api'
+import { countRatingCandidates, findRatingCandidates, saveModelRating } from '../../repositories/imageRepository'
+import type { RatingRequest, RatingResponse } from './ratingProtocol'
+import { pickModelFile } from './modelFile'
+import { ensureModel, modelDirOf } from './modelStore'
+import type { WdRating } from './wdTagger'
+
+const log = getLogger('rating')
+
+// 每次从库里取多少张
+const BATCH = 20
+// 单张最多等多久（第一张要加载模型，给得宽一些）
+const PER_IMAGE_TIMEOUT_MS = 120_000
+// 空闲多久关掉工作进程（模型常驻约 0.8 GB）
+const IDLE_EXIT_MS = 2 * 60_000
+// 明显 R-18 的口径：questionable + explicit ≥ 0.5（用户确认过的阈值）
+export const R18_THRESHOLD = 0.5
+// 推理线程：你在用这个软件时 3 个；插着电且软件不在前台或电脑 1 分钟没人操作时 4 个（int8 实测 2/3/4 线程一张约 0.54/0.44/0.39 秒，再多几乎不快了）
+export const THREADS_ACTIVE = 3
+export const THREADS_IDLE = 4
+// 换到更多线程前至少等多久（换线程要重新加载模型约 3 秒，免得来回切）；换回少线程是立即的
+const RAISE_AFTER_MS = 60_000
+
+// 分级服务需要的外部信息
+export interface RatingConfig {
+  modelsRoot: string
+  thumbsDir: string
+  workerPath: string
+  // 现在能不能跑（扫描进行中返回 false）
+  canRun: () => boolean
+  // 这一轮有图被判成 R-18：通知界面刷新
+  onR18: (count: number) => void
+  // 明显 R-18 的阈值（正常就是 R18_THRESHOLD）
+  threshold: number
+  // 一轮判完（新图过了上云闸门，可以排进看图队列了）
+  onDone: () => void
+  // 进度变了：推给界面（底栏“本地分级中…”）
+  onProgress?: (p: RatingProgressVO) => void
+  // 能不能多用线程（插着电，且软件不在前台或系统空闲 1 分钟以上）；不给时一直按有人在用
+  machineIdle?: () => boolean
+  // 每判完一小批（约 20 张）：新判完的图可以接着排看图、补进一键整理，不用等整轮判完
+  onBatch?: () => void
+}
+
+// 你正在看的图：插到最前面先判（最多记这么多张）
+const URGENT_MAX = 50
+let urgent: number[] = []
+
+// 让这张图先判（详情面板打开一张还没分级的图时）；没在跑就开始一轮
+export async function prioritizeRating(imageId: number): Promise<void> {
+  if (!Number.isInteger(imageId) || urgent.includes(imageId) || (await findRatingCandidates(1, [imageId])).length === 0) {
+    return
+  }
+  urgent = [imageId, ...urgent].slice(0, URGENT_MAX)
+  scheduleRating()
+}
+
+// 当前用的线程数和上次切换的时间
+let threads = THREADS_ACTIVE
+let switchedAt = 0
+
+// 这一张用几个线程：你在用就立刻回到 3 个；不用了要稳定一会儿才加到 4 个
+export function pickThreads(idle: boolean, current: number, sinceSwitchMs: number): number {
+  if (!idle) {
+    return THREADS_ACTIVE
+  }
+  return current < THREADS_IDLE && sinceSwitchMs < RAISE_AFTER_MS ? current : THREADS_IDLE
+}
+
+// 按电脑现在忙不忙定线程数
+function threadsNow(): number {
+  const next = pickThreads(config?.machineIdle?.() ?? false, threads, Date.now() - switchedAt)
+  if (next !== threads) {
+    threads = next
+    switchedAt = Date.now()
+  }
+  return threads
+}
+
+// 当前进度（这一轮）
+let progress: RatingProgressVO = { running: false, done: 0, total: 0 }
+
+// 改进度并推给界面
+function setProgress(next: RatingProgressVO): void {
+  progress = next
+  config?.onProgress?.(next)
+}
+
+// 当前进度（界面打开时读一次）
+export function getRatingProgress(): RatingProgressVO {
+  return progress
+}
+
+let config: RatingConfig | null = null
+let worker: UtilityProcess | null = null
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+let running: Promise<void> | null = null
+let stopping = false
+let seq = 0
+const waiters = new Map<number, (r: RatingResponse) => void>()
+
+// 配置分级服务（启动时调一次）
+export function configureRating(next: RatingConfig): void {
+  config = next
+}
+
+// WD 的四个分数换成库里的分级枚举：取最高的那个
+export function ratingOf(scores: Record<WdRating, number>): 'GENERAL' | 'SENSITIVE' | 'QUESTIONABLE' | 'EXPLICIT' {
+  const order: WdRating[] = ['general', 'sensitive', 'questionable', 'explicit']
+  const top = order.reduce((a, b) => (scores[b] > scores[a] ? b : a))
+  return top.toUpperCase() as 'GENERAL' | 'SENSITIVE' | 'QUESTIONABLE' | 'EXPLICIT'
+}
+
+// 是不是明显 R-18
+export function isObviousR18(scores: Record<WdRating, number>, threshold: number = R18_THRESHOLD): boolean {
+  return scores.questionable + scores.explicit >= threshold
+}
+
+// 测试用的阈值（LTM_R18_THRESHOLD）：只能往下调（判得更严、多打 R-18），往上调一律无效，免得放松上云闸门
+export function thresholdFromEnv(raw: string | undefined): number {
+  const v = Number(raw)
+  return raw !== undefined && raw.trim() !== '' && Number.isFinite(v) && v >= 0 ? Math.min(v, R18_THRESHOLD) : R18_THRESHOLD
+}
+
+// 起工作进程（已在跑就复用）
+function ensureWorker(): UtilityProcess {
+  if (worker) {
+    return worker
+  }
+  const child = utilityProcess.fork(config!.workerPath, [], { serviceName: '诺诺本地分级', stdio: 'ignore' })
+  child.on('message', (msg: RatingResponse) => {
+    const done = waiters.get(msg.id)
+    if (done) {
+      waiters.delete(msg.id)
+      done(msg)
+    }
+  })
+  child.on('exit', (code) => {
+    if (worker === child) {
+      worker = null
+    }
+    // 进程没了：还在等的都按失败处理
+    for (const [id, done] of waiters) {
+      done({ id, ok: false, error: `工作进程退出（${code}）` })
+    }
+    waiters.clear()
+  })
+  worker = child
+  return child
+}
+
+// 关掉工作进程
+function killWorker(): void {
+  if (idleTimer) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+  worker?.kill()
+  worker = null
+}
+
+// 发一张给工作进程，等结果或超时
+function rateFile(file: string, modelDir: string, threadCount: number): Promise<RatingResponse> {
+  const id = ++seq
+  const child = ensureWorker()
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      waiters.delete(id)
+      resolve({ id, ok: false, error: '超时' })
+    }, PER_IMAGE_TIMEOUT_MS)
+    waiters.set(id, (r) => {
+      clearTimeout(timer)
+      resolve(r)
+    })
+    const req: RatingRequest = { id, file, modelDir, threads: threadCount }
+    child.postMessage(req)
+  })
+}
+
+// 跑一轮：一批一批取还没分级的图，直到没有了、扫描开始了或要退出了
+async function runOnce(): Promise<void> {
+  const cfg = config!
+  if (!(await ensureModel(cfg.modelsRoot))) {
+    log.warn('本地分级模型不可用，这次跳过')
+    return
+  }
+  const modelDir = modelDirOf(cfg.modelsRoot)
+  log.info(`本地分级用 ${pickModelFile(modelDir)}`)
+  let rated = 0
+  let r18 = 0
+  for (;;) {
+    if (stopping || !cfg.canRun()) {
+      break
+    }
+    // 先判你正在看的，再按最新导入的往前判
+    const wanted = urgent
+    urgent = []
+    const first = await findRatingCandidates(BATCH, wanted)
+    const batch = first.length > 0 ? first : await findRatingCandidates(BATCH)
+    if (batch.length === 0) {
+      break
+    }
+    // 中途又导入了新图时分母跟着变大
+    setProgress({ running: true, done: rated, total: rated + (await countRatingCandidates()) })
+    for (const img of batch) {
+      if (stopping || !cfg.canRun()) {
+        break
+      }
+      const res = await rateFile(join(cfg.thumbsDir, `${img.contentHash}.webp`), modelDir, threadsNow())
+      if (res.ok) {
+        const hit = isObviousR18(res.scores, cfg.threshold)
+        if ((await saveModelRating(img.id, ratingOf(res.scores), res.scores, hit)) && hit) {
+          r18++
+        }
+      } else {
+        // 判不了的（缩略图读不出来、超时）记成 UNKNOWN，不反复重试
+        log.warn(`图片 ${img.id} 分级失败：${res.error}`)
+        await saveModelRating(img.id, 'UNKNOWN', { error: res.error }, false)
+      }
+      rated++
+      setProgress({ running: true, done: rated, total: Math.max(progress.total, rated) })
+    }
+    cfg.onBatch?.()
+  }
+  setProgress({ running: false, done: rated, total: rated })
+  if (rated > 0) {
+    log.info(`本地分级：判了 ${rated} 张，其中 ${r18} 张判为 R-18`)
+  }
+  if (r18 > 0) {
+    cfg.onR18(r18)
+  }
+  cfg.onDone()
+}
+
+// 有新图或扫描结束后调用：没在跑就开始一轮；跑完一段时间没新活就关掉工作进程
+export function scheduleRating(): void {
+  if (!config || running || stopping) {
+    return
+  }
+  running = runOnce()
+    .catch((err: unknown) => log.error('本地分级出错', err))
+    .finally(() => {
+      running = null
+      if (progress.running) {
+        setProgress({ ...progress, running: false })
+      }
+      if (idleTimer) {
+        clearTimeout(idleTimer)
+      }
+      idleTimer = setTimeout(killWorker, IDLE_EXIT_MS)
+    })
+}
+
+// 现在就给一个文件分级（诺诺助手里上传的图，上云前过本地闸门）；模型不可用时返回 null
+export async function rateFileNow(file: string): Promise<{ scores: Record<WdRating, number>; r18: boolean } | null> {
+  const cfg = config
+  if (!cfg || !(await ensureModel(cfg.modelsRoot))) {
+    return null
+  }
+  // 你在等结果：用当前已加载的线程数，不为一张图重新加载模型
+  const res = await rateFile(file, modelDirOf(cfg.modelsRoot), threads)
+  if (idleTimer) {
+    clearTimeout(idleTimer)
+  }
+  idleTimer = setTimeout(killWorker, IDLE_EXIT_MS)
+  return res.ok ? { scores: res.scores, r18: isObviousR18(res.scores, cfg.threshold) } : null
+}
+
+// 本地分级是不是正在跑（做梦时看忙不忙）
+export function isRatingBusy(): boolean {
+  return running !== null
+}
+
+// 退出前：不再开始新的一张，等手上这张做完，关掉工作进程
+export async function stopRating(): Promise<void> {
+  stopping = true
+  await running
+  killWorker()
+}

@@ -20,7 +20,7 @@ import { formatOfFile } from './scan/formats'
 import {
   findFileLocation,
   findGalleryRows,
-  findImageExif,
+  findImageExtras,
   findImageRows,
   findRowsOfImages,
   countUntaggedByDir,
@@ -30,11 +30,13 @@ import {
 import { findActiveRootById, findActiveRootsByKind } from '../repositories/libraryRootRepository'
 import { THUMB_FAILED, THUMB_READY } from '../repositories/imageRepository'
 import { findTagsOfImage } from '../repositories/tagRepository'
+import { findPendingSummary } from '../repositories/aiResultRepository'
+import { categoryTopNames } from './fileOps/folderOpsService'
 
 // “最近导入”的天数（和侧栏计数一致）
 export const RECENT_DAYS = 30
 
-const VIEWS = ['all', 'untagged', 'recent', 'r18', 'source', 'category'] as const
+const VIEWS = ['all', 'untagged', 'recent', 'r18', 'ai', 'source', 'category'] as const
 // 搜索词最长多少字
 const MAX_QUERY = 100
 
@@ -261,7 +263,47 @@ export async function listGallery(query: GalleryQueryDTO): Promise<GalleryListVO
   const items = [...byImage.values()]
     .map((list) => toItem(pickRepresentative(list, offline), offline))
     .filter((item) => matchMore(item, more))
+  if (query.view === 'ai') {
+    return { items: await withAiOrder(items) }
+  }
   return { items: sortItems(items, query.sort) }
+}
+
+// “AI 建议”视图：按建议生成的先后排（后来的接在最后），带上建议放进的类目录（目录还不存在的标成新建）
+async function withAiOrder(items: GalleryItemVO[]): Promise<GalleryItemVO[]> {
+  const summary = await findPendingSummary()
+  const existing = new Set((await categoryTopNames()).map((n) => n.toLowerCase()))
+  for (const item of items) {
+    const dir = summary.get(item.imageId)?.dir
+    item.aiDir = dir ? { name: dir, isNew: !existing.has(dir.toLowerCase()) } : null
+  }
+  const first = (id: number): number => summary.get(id)?.firstId ?? Number.MAX_SAFE_INTEGER
+  // 同一个目标目录的排在一起（界面按目录分组），组按组里最早的建议排
+  const groupOf = (i: GalleryItemVO): string => i.aiDir?.name.toLowerCase() ?? ''
+  const groupFirst = new Map<string, number>()
+  for (const i of items) {
+    groupFirst.set(groupOf(i), Math.min(groupFirst.get(groupOf(i)) ?? Number.MAX_SAFE_INTEGER, first(i.imageId)))
+  }
+  const rank = (i: GalleryItemVO): number => groupFirst.get(groupOf(i)) ?? Number.MAX_SAFE_INTEGER
+  return items.sort((a, b) => rank(a) - rank(b) || first(a.imageId) - first(b.imageId) || a.imageId - b.imageId)
+}
+
+// 按给定顺序把图片 id 换成网格项（诺诺回复里的结果图）；已经删掉、没有位置的图跳过
+export async function itemsOfImages(imageIds: number[]): Promise<GalleryItemVO[]> {
+  const rows = await findRowsOfImages(imageIds)
+  const offline = await offlineRoots(rows)
+  const byImage = new Map<number, GalleryRow[]>()
+  for (const row of rows) {
+    byImage.set(row.imageId, [...(byImage.get(row.imageId) ?? []), row])
+  }
+  const out: GalleryItemVO[] = []
+  for (const id of imageIds) {
+    const list = byImage.get(id)
+    if (list) {
+      out.push(toItem(pickRepresentative(list, offline), offline))
+    }
+  }
+  return out
 }
 
 // 删除、移动、复制作用到哪些文件：在源目录、类目录里只动这个目录（按“仅当前目录”开关）里的位置，
@@ -301,6 +343,7 @@ export async function getImageDetail(imageId: number): Promise<ImageDetailVO> {
   }
   const offline = await offlineRoots(rows)
   const rep = pickRepresentative(rows, offline)
+  const extras = await findImageExtras(imageId)
   return {
     imageId,
     name: nameOf(rep),
@@ -311,9 +354,10 @@ export async function getImageDetail(imageId: number): Promise<ImageDetailVO> {
     hash: rep.contentHash,
     thumb: thumbOf(rep.thumbReady),
     isR18: rep.isR18,
+    r18ByModel: rep.isR18 && extras.ratingSource === 'MODEL',
     importedAt: rep.createTime.toISOString(),
     takenAt: rep.takenAt ? rep.takenAt.toISOString() : null,
-    exif: ((await findImageExif(imageId)) as ExifInfo | null) ?? null,
+    exif: (extras.exif as ExifInfo | null) ?? null,
     displayName: rep.displayName,
     tags: await findTagsOfImage(imageId),
     locations: rows.map((r) => ({
