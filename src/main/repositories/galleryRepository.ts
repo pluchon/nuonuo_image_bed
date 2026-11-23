@@ -2,7 +2,8 @@ import { and, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm'
 import { getDatabase } from '../db/client'
 import { col, likeEscape } from '../db/sqlUtil'
 import { image, imageFile, imageTag, libraryRoot, tag } from '../db/schema'
-import { hasPendingSuggestion } from './aiResultRepository'
+import { hasPendingR18Review, hasPendingSuggestion } from './aiResultRepository'
+import { categoryPosition, confirmedForSearch, type AiSearchFilter } from './aiSearchRepository'
 
 // 网格查询的一行：一个文件位置连同它的图片
 export interface GalleryRow {
@@ -158,7 +159,7 @@ export async function findImageRows(imageId: number): Promise<GalleryRow[]> {
 }
 
 // 这些图在磁盘上的全部位置（没进回收站的）
-export async function findRowsOfImages(imageIds: number[]): Promise<GalleryRow[]> {
+export async function findRowsOfImages(imageIds: number[], search?: { includeR18: boolean; dirs?: AiSearchFilter['dirs'] }): Promise<GalleryRow[]> {
   if (imageIds.length === 0) {
     return []
   }
@@ -170,7 +171,10 @@ export async function findRowsOfImages(imageIds: number[]): Promise<GalleryRow[]
     .innerJoin(libraryRoot, eq(libraryRoot.id, imageFile.rootId))
     .where(
       and(
-        inArray(image.id, imageIds),
+        sql`${image.id} = any(${sql.param(imageIds)}::bigint[])`,
+        search ? confirmedForSearch : undefined,
+        search ? categoryPosition(search.dirs) : undefined,
+        search && !search.includeR18 ? eq(image.isR18, false) : undefined,
         eq(image.deleteState, 0),
         eq(imageFile.deleteState, 0),
         ne(imageFile.status, 'DELETED'),
@@ -181,10 +185,10 @@ export async function findRowsOfImages(imageIds: number[]): Promise<GalleryRow[]
 }
 
 // 一张图的拍摄信息和分级来源（详情面板用）
-export async function findImageExtras(imageId: number): Promise<{ exif: unknown; ratingSource: 'MODEL' | 'MANUAL' | null }> {
+export async function findImageExtras(imageId: number): Promise<{ exif: unknown; ratingSource: 'MODEL' | 'MANUAL' | null; r18Pending: boolean }> {
   const { db } = getDatabase()
-  const [row] = await db.select({ exif: image.exif, ratingSource: image.ratingSource }).from(image).where(eq(image.id, imageId)).limit(1)
-  return { exif: row?.exif ?? null, ratingSource: row?.ratingSource ?? null }
+  const [row] = await db.select({ exif: image.exif, ratingSource: image.ratingSource, r18Pending: hasPendingR18Review }).from(image).where(eq(image.id, imageId)).limit(1)
+  return { exif: row?.exif ?? null, ratingSource: row?.ratingSource ?? null, r18Pending: row?.r18Pending ?? false }
 }
 
 // 按 id 查一个文件位置的绝对路径所需信息

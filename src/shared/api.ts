@@ -13,6 +13,8 @@ export const IpcChannel = {
   systemRetryDatabase: 'system:retryDatabase',
   settingsGet: 'settings:get',
   settingsUpdate: 'settings:update',
+  settingsGetAiCredentials: 'settings:getAiCredentials',
+  settingsSaveAiCredentials: 'settings:saveAiCredentials',
   settingsPickCategoryHome: 'settings:pickCategoryHome',
   settingsPickBackground: 'settings:pickBackground',
   systemDataInfo: 'system:dataInfo',
@@ -214,9 +216,13 @@ export interface ScanResultVO {
   rootName: string | null
   total: number
   found: number
+  // 本次首次登记的文件位置数；恢复同一任务后沿用原来的计数基准。
+  added: number
   stopped: boolean
   // 读失败的文件数（被占用、没权限），这些文件保持原来的状态
   failed: number
+  unreadableDirs: number
+  error?: string
   // 启动时自动发起的扫描：完成时不弹提示（有读失败的除外）
   auto: boolean
   finishedAt: string
@@ -324,7 +330,7 @@ export interface AddTagDTO {
   categoryId?: number
 }
 
-// 加标签的结果：实际加上的张数、已经有的张数、已满 5 个跳过的张数
+// 加标签的结果：实际加上、已有该标签，以及因标签已满而跳过的图片数。
 export interface AddTagResultVO {
   tag: ImageTagVO
   added: number
@@ -396,7 +402,7 @@ export interface ImageDetailVO {
 
 // 名字最多几个字、每张图最多几个标签、筛选最多选几个
 export const NAME_MAX = 15
-export const TAGS_PER_IMAGE = 5
+export const TAGS_PER_IMAGE = 15
 export const FILTER_MAX = 5
 // 标签名、别名最多几个字（照原型标签管理页的 15 字计数）
 export const TAG_NAME_MAX = 15
@@ -476,9 +482,10 @@ export interface ExifInfoVO {
   iso?: number
 }
 
-// 诺诺助手：能不能用（没配 DASHSCOPE_API_KEY 时整页显示“诺诺还没连上云端”）
+// 诺诺助手：是否配置了百炼 API Key
 export interface AiStatusVO {
   ready: boolean
+  localOnly?: boolean
 }
 
 // 对话记录里的一段对话
@@ -490,28 +497,52 @@ export interface AiConversationVO {
   updatedAt: string
 }
 
+// 图片保留原文件类型，发送后的 dataUrl 为缩小的预览图。剪贴板图片可以没有文件名。
+export type AiAttachment =
+  | { kind: 'image'; name: string; mimeType: string; dataUrl: string }
+  | { kind: 'markdown'; name: string; text: string }
+
+export const AI_MARKDOWN_MAX_BYTES = 64 * 1024
+export const AI_CONTEXT_WINDOW = 475_000
+
+// 单次对话请求占用的上下文，含输入、生成内容和已命中的缓存前缀。
+export interface AiContextUsage {
+  usedTokens: number
+  estimated: boolean
+}
+
 // 对话里的一条消息：你说的话，或诺诺的回复
 export interface AiMessageVO {
   id: number
   role: 'user' | 'assistant'
   text: string
+  contextUsage?: AiContextUsage
   // 回复上方的一行灰字：这次怎么找的（如“搜索了图库：标签「猫」，找到 3 张”）；没有检索时为空
   how: string | null
   // 结果图（按回复时的顺序；已经删掉的图不再出现）
   images: GalleryItemVO[]
+  // 原回复是否保存过结果，用于复核或分级变化后重新读取可显示的卡片。
+  hasStoredResults?: boolean
   vote: 'UP' | 'DOWN' | null
   createdAt: string
   // 你发的图（按图找相似时，长边 512 的 data URL）；没有为空
   image: string | null
+  attachments?: AiAttachment[]
+  attachment?: AiAttachment | null
 }
 
-// 问诺诺：conversationId 为空时新开一段对话；scope 为空表示全部图库
+export type AiSearchScope = Extract<DirKeyDTO, { kind: 'category' }>
+
+// 问诺诺：conversationId 为空时新开一段对话，scope 为空时搜索全部类目录。
 export interface AiAskDTO {
   conversationId: number | null
   text: string
-  scope: DirKeyDTO | null
+  scope: AiSearchScope | null
   includeR18: boolean
-  // 上传或粘贴的图（data URL）：有它时按图找相似
+  // 同一条消息可以同时携带一张图片和一份 Markdown。
+  attachments?: AiAttachment[]
+  attachment?: AiAttachment
+  // 兼容原先直接传入图片 data URL 的调用。
   image?: string
 }
 
@@ -524,13 +555,13 @@ export interface AiAskResultVO {
   message: AiMessageVO
 }
 
-// 看图队列里的一张：正在看 / 等待中 / 出错（带原因）
+// 看图队列里的一张：实时看图、批量处理、等待中或出错
 export interface LookRowVO {
   jobId: number
   imageId: number
   name: string
   hash: string
-  state: 'RUNNING' | 'QUEUED' | 'FAILED'
+  state: 'RUNNING' | 'BATCH' | 'QUEUED' | 'FAILED'
   error: string | null
 }
 
@@ -538,13 +569,18 @@ export interface LookRowVO {
 export interface LookStateVO {
   count: number
   rows: LookRowVO[]
+  canCancel: boolean
+  needsApiKey: boolean
+  localOnly?: boolean
 }
+
+export const LOOK_KEY_HINT = '请在「设置 → AI」中配置百炼 API Key'
 
 // 一项待确认的 AI 建议
 export interface AiSuggestionVO {
-  // 名字 name、角色 who、作品 work、出处 src、标签 tag:<名字>、放进类目录 dir
+  // 名字、角色、作品、出处、标签、放进类目录和 R-18 分级复核
   key: string
-  kind: 'name' | 'tag' | 'who' | 'work' | 'src' | 'dir'
+  kind: 'name' | 'tag' | 'who' | 'work' | 'src' | 'dir' | 'r18Review'
   value: string
   // 诺诺看图给的，还是外部 AI 贴回来的
   origin: 'NONO' | 'EXTERNAL'
@@ -579,12 +615,25 @@ export interface OrganizeFolderVO {
 // 一键整理的阶段：空闲、看图中、出方案中、方案待确认、分图中、方案已批后陆续补图（本地分级后判完的老图按半价看完再按方案分）
 export type OrganizePhase = 'IDLE' | 'LOOKING' | 'PLANNING' | 'PLAN_READY' | 'ASSIGNING' | 'FOLLOWING'
 
+// 整理正在使用看图队列时，避免从队列弹窗取消整理需要的图片。
+export function organizeUsesLookQueue(phase: OrganizePhase): boolean {
+  return phase === 'LOOKING' || phase === 'FOLLOWING'
+}
+
 // 一键整理的状态
 export interface OrganizeStateVO {
   phase: OrganizePhase
   plan: OrganizeFolderVO[] | null
   // 出方案失败的原因（可以重试）
   error: string | null
+  // 看图阶段的进度（只在看图中有）
+  looked?: OrganizeLookedVO | null
+}
+
+// 一键整理看图进度：这次要看的图看完了几张
+export interface OrganizeLookedVO {
+  done: number
+  total: number
 }
 
 // 开始前的估算：要看多少张、大概多少 token 和钱（以账单为准）
@@ -592,7 +641,7 @@ export interface OrganizeEstimateVO {
   toLook: number
   tokens: number
   yuan: number
-  // 本地分级还剩多少张没判：不挡着开始，判完的按半价陆续补进来（费用已按最多都要看算进去）
+  // 本地分级还剩多少张没判；全部判完后才能开始整理。
   ratingLeft: number
 }
 

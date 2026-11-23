@@ -7,9 +7,11 @@ import { closeDatabase, getDatabase, openDatabase } from '../../src/main/db/clie
 // 出方案的模型调用换成脚本
 let planReply = ''
 const prompts: string[] = []
+let planGate: Promise<void> | undefined
 vi.mock('../../src/main/services/ai/bailianClient', () => ({
   chatCall: vi.fn(async (input: { messages: Array<{ content: string }> }) => {
     prompts.push(input.messages[0].content)
+    await planGate
     return { message: { role: 'assistant', content: planReply }, finishReason: 'stop', usage: {} }
   }),
   searchCall: vi.fn(),
@@ -25,6 +27,8 @@ const { configureFolderOps } = await import('../../src/main/services/fileOps/fol
 const { configureTransfer } = await import('../../src/main/services/fileOps/transferService')
 const { configureFileOps } = await import('../../src/main/services/fileOps/fileOpsService')
 const { updateSettings } = await import('../../src/main/services/settingsService')
+const { insertOrganizeResults } = await import('../../src/main/repositories/aiResultRepository')
+const { upsertSettings } = await import('../../src/main/repositories/appSettingRepository')
 
 describe('方案整理和本地分图（纯函数）', () => {
   it('名字不合法、词不在给的范围里、重复的词和没词的目录都去掉；沿用现有目录不分大小写', () => {
@@ -116,7 +120,14 @@ describe('一键整理：出方案 → 批方案 → 建议 → 采用', () => {
     delete process.env.DASHSCOPE_API_KEY
   })
 
-  it('估算只算还没看过、没打标签、过了闸门的图；还没分级的按最多都要看算进花费', async () => {
+  it('估算只算还没看过、没打标签、过了闸门的图；还报本地分级还剩几张', async () => {
+    vi.stubEnv('DASHSCOPE_API_KEY', '')
+    try {
+      await expect(org.startOrganize()).rejects.toMatchObject({ code: 'DEPENDENCY_FAILED', message: '请在「设置 → AI」中配置百炼 API Key' })
+      expect(org.getOrganizeState().phase).toBe('IDLE')
+    } finally {
+      vi.unstubAllEnvs()
+    }
     const before = await org.estimateOrganize()
     expect(before).toMatchObject({ toLook: 1, ratingLeft: 0 })
     const { pg } = getDatabase()
@@ -131,6 +142,8 @@ describe('一键整理：出方案 → 批方案 → 建议 → 采用', () => {
     planReply = '```json\n{"folders":[{"name":"原神","works":["原神"],"characters":["甘雨"]},{"name":"风景","tags":["风景"]}]}\n```'
     const s = await org.startOrganize()
     expect(s.phase).toBe('LOOKING')
+    // 按钮上的进度：这次排进 1 张、还没看完（之前看完的图 2 不算）
+    expect(s.looked).toEqual({ done: 0, total: 1 })
     // 图 4 排进了看图队列：标成看完，再检查一次就出方案
     const { pg } = getDatabase()
     await pg.exec(`UPDATE ai_job SET status = 'DONE' WHERE kind = 'LOOK'`)
@@ -173,21 +186,42 @@ describe('一键整理：出方案 → 批方案 → 建议 → 采用', () => {
     await expect(sugg.decideMany([], true)).rejects.toThrow('一次最多')
   })
 
-  it('分级没做完也能开始：批了方案后进入补图，后判完的图排进批量看图、看完按方案分，都做完自己收尾', async () => {
+  it('同一张图建议过同一个目录（还没处理、采用过、说过不要）就不再建议；换个目录还能建议', async () => {
     const { pg } = getDatabase()
-    // 8 已经看过（待确认里有“原神”），7 还没分级
+    expect(await insertOrganizeResults([{ imageId: 4, dir: '猫猫' }], 'm')).toBe(1)
+    expect(await insertOrganizeResults([{ imageId: 4, dir: '猫猫' }], 'm')).toBe(0)
+    await pg.exec(`UPDATE image_ai_result SET field_status = '{"dir":"REJECTED"}' WHERE image_id = 4 AND kind = 'ORGANIZE'`)
+    expect(await insertOrganizeResults([{ imageId: 4, dir: '猫猫' }], 'm')).toBe(0)
+    expect(await insertOrganizeResults([{ imageId: 4, dir: '猫咪' }], 'm')).toBe(1)
+    await pg.exec(`DELETE FROM image_ai_result WHERE image_id = 4 AND kind = 'ORGANIZE'`)
+  })
+
+  it('本地分级没判完不能开始；开始后新导入的图进入补图：判完排进批量看图、看完按方案分，都做完自己收尾', async () => {
+    const { pg } = getDatabase()
+    // 7 还没分级：不能开始
     await pg.exec(`
       INSERT INTO image (content_hash, format, byte_size, thumb_ready) VALUES ('h7', 'JPG', 1, 1);
+      INSERT INTO image_file (image_id, root_id, rel_path, mtime) SELECT id, 1, content_hash || '.jpg', now() FROM image WHERE content_hash = 'h7';
+    `)
+    const id7 = Number((await pg.query<{ id: number }>(`SELECT id FROM image WHERE content_hash = 'h7'`)).rows[0].id)
+    await expect(org.startOrganize()).rejects.toThrow('本地分级还剩 1 张，判完才能整理')
+    expect(org.getOrganizeState().phase).toBe('IDLE')
+    // 先当它判完了，开始整理；8 已经看过（待确认里有“原神”）
+    await pg.query(`UPDATE image SET rating = 'GENERAL', rating_source = 'MODEL' WHERE id = $1`, [id7])
+    await pg.exec(`
       INSERT INTO image (content_hash, format, byte_size, thumb_ready, rating, rating_source) VALUES ('h8', 'JPG', 1, 1, 'GENERAL', 'MODEL');
-      INSERT INTO image_file (image_id, root_id, rel_path, mtime) SELECT id, 1, content_hash || '.jpg', now() FROM image WHERE content_hash IN ('h7', 'h8');
+      INSERT INTO image_file (image_id, root_id, rel_path, mtime) SELECT id, 1, content_hash || '.jpg', now() FROM image WHERE content_hash = 'h8';
       INSERT INTO image_ai_result (image_id, kind, model, result, field_status)
         SELECT id, 'IDENTIFY', 'm', '{"name":"","character":"","work":"原神","tags":[],"source":"","description":""}', '{"work":"PENDING"}' FROM image WHERE content_hash = 'h8';
       INSERT INTO ai_job (kind, image_id, status) SELECT 'LOOK', id, 'DONE' FROM image WHERE content_hash = 'h8';
+      INSERT INTO ai_job (kind, image_id, status) VALUES ('LOOK', ${id7}, 'DONE');
     `)
-    const id7 = Number((await pg.query<{ id: number }>(`SELECT id FROM image WHERE content_hash = 'h7'`)).rows[0].id)
     planReply = '```json\n{"folders":[{"name":"原神图","works":["原神"]}]}\n```'
     await org.startOrganize()
     await vi.waitFor(() => expect(org.getOrganizeState().phase).toBe('PLAN_READY'))
+    // 出方案时又导入了 7（换成一张新的还没分级的图）
+    await pg.exec(`DELETE FROM ai_job WHERE image_id = ${id7}`)
+    await pg.query(`UPDATE image SET rating = 'UNKNOWN', rating_source = NULL WHERE id = $1`, [id7])
     expect(await org.approveOrganize(org.getOrganizeState().plan!)).toBe(1)
     expect(org.getOrganizeState().phase).toBe('FOLLOWING')
 
@@ -207,5 +241,69 @@ describe('一键整理：出方案 → 批方案 → 建议 → 采用', () => {
     await org.checkLooking()
     expect(org.getOrganizeState().phase).toBe('IDLE')
     expect((await sugg.listSuggestions(id7)).map((s) => [s.kind, s.value])).toContainEqual(['dir', '原神图'])
+  })
+
+  it('停下后重新开始：取消过、出错过的图重新算待看、重新排队；自动看图不会把取消的再排回来', async () => {
+    const { pg } = getDatabase()
+    await pg.exec(`
+      INSERT INTO image (content_hash, format, byte_size, thumb_ready, rating, rating_source) VALUES ('h9', 'JPG', 1, 1, 'GENERAL', 'MODEL'), ('h10', 'JPG', 1, 1, 'GENERAL', 'MODEL');
+      INSERT INTO image_file (image_id, root_id, rel_path, mtime) SELECT id, 1, content_hash || '.jpg', now() FROM image WHERE content_hash IN ('h9', 'h10');
+      INSERT INTO ai_job (kind, image_id, status) SELECT 'LOOK', id, 'CANCELLED' FROM image WHERE content_hash = 'h9';
+      INSERT INTO ai_job (kind, image_id, status, remote_id) SELECT 'LOOK', id, 'FAILED', 'batch-x' FROM image WHERE content_hash = 'h10';
+    `)
+    const ids = (await pg.query<{ id: number }>(`SELECT id FROM image WHERE content_hash IN ('h9', 'h10') ORDER BY id`)).rows.map((r) => Number(r.id))
+    const { countLookCandidates } = await import('../../src/main/repositories/aiResultRepository')
+    expect(await countLookCandidates(new Date(0))).toBe(0)
+    expect((await org.estimateOrganize()).toLook).toBe(2)
+    const s = await org.startOrganize()
+    expect(s.phase).toBe('LOOKING')
+    const jobs = await pg.query<{ image_id: number; status: string }>(
+      `SELECT image_id, status::text AS status FROM ai_job WHERE kind = 'LOOK' AND image_id = ANY($1) ORDER BY id`,
+      [ids]
+    )
+    expect(jobs.rows.map((r) => [Number(r.image_id), r.status])).toEqual([
+      [ids[0], 'CANCELLED'],
+      [ids[1], 'CANCELLED'],
+      [ids[0], 'QUEUED'],
+      [ids[1], 'QUEUED']
+    ])
+    expect(s.looked).toEqual({ done: 0, total: 2 })
+    await org.cancelOrganize()
+  })
+
+  it('启动时将上次待确认的方案推给界面', async () => {
+    const onState = vi.fn()
+    org.configureOrganize({ onState, onSuggested: () => undefined })
+    const saved = { phase: 'PLAN_READY', plan: [{ name: '风景', tags: ['风景'], characters: [], works: [], isNew: false }], error: null }
+    await upsertSettings([{ key: 'ai.organize', value: saved }])
+    await org.restoreOrganize()
+    expect(onState).toHaveBeenCalledWith(saved)
+    await org.cancelOrganize()
+  })
+
+  it('停止整理后，迟到的方案不会重新打开确认窗口', async () => {
+    const { pg } = getDatabase()
+    await pg.exec(`
+      UPDATE ai_job SET status = 'DONE', finished_at = now() WHERE kind = 'LOOK' AND status = 'QUEUED';
+      INSERT INTO image_tag (image_id, tag_id, source, status) VALUES (4, 2, 'MANUAL', 'ACCEPTED');
+    `)
+    planReply = '```json\n{"folders":[{"name":"风景","tags":["风景"]}]}\n```'
+    const onState = vi.fn()
+    org.configureOrganize({ onState, onSuggested: () => undefined })
+    let release = (): void => undefined
+    planGate = new Promise<void>((resolve) => { release = resolve })
+    const calls = prompts.length
+    try {
+      await org.startOrganize()
+      await vi.waitFor(() => expect(prompts).toHaveLength(calls + 1))
+      expect(org.getOrganizeState().phase).toBe('PLANNING')
+      await org.cancelOrganize()
+    } finally {
+      planGate = undefined
+      release()
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(org.getOrganizeState().phase).toBe('IDLE')
+    expect(onState).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'PLAN_READY' }))
   })
 })

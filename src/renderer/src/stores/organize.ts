@@ -1,9 +1,10 @@
 import { defineStore } from 'pinia'
-import type { OrganizeEstimateVO, OrganizeFolderVO, OrganizePhase, RatingProgressVO } from '@shared/api'
+import type { OrganizeEstimateVO, OrganizeFolderVO, OrganizeLookedVO, OrganizePhase, OrganizeStateVO, RatingProgressVO } from '@shared/api'
 import { approveOrganize, cancelOrganize, fetchOrganizeEstimate, fetchOrganizeState, onOrganizeState, startOrganize } from '@/api/organize'
 import { fetchRatingProgress, onRatingProgress } from '@/api/rating'
 import { useGalleryStore } from './gallery'
 import { useToastStore } from './toast'
+import { useLookStore } from './look'
 
 // 错误信息
 function errText(err: unknown): string {
@@ -18,9 +19,12 @@ export const useOrganizeStore = defineStore('organize', {
     phase: 'IDLE' as OrganizePhase,
     plan: null as OrganizeFolderVO[] | null,
     error: null as string | null,
+    // 看图阶段看完了几张
+    looked: null as OrganizeLookedVO | null,
     // 弹窗：开始前确认（带估算）、方案（可编辑的草稿）、停止确认
     dialog: null as 'confirm' | 'plan' | 'stop' | null,
     estimate: null as OrganizeEstimateVO | null,
+    estimateRequest: 0,
     draft: [] as OrganizeFolderVO[],
     busy: false,
     rating: { running: false, done: 0, total: 0 } as RatingProgressVO
@@ -30,33 +34,27 @@ export const useOrganizeStore = defineStore('organize', {
     async init(): Promise<void> {
       unsubscribe.forEach((fn) => fn())
       unsubscribe = [
-        onOrganizeState((s) => this.apply(s.phase, s.plan, s.error)),
+        onOrganizeState((s) => this.apply(s)),
         onRatingProgress((p) => {
-          const finished = this.rating.running && !p.running
           this.rating = p
-          // 开始前的确认框开着时分级做完了：重新估算，按钮就能点了
-          if (finished && this.dialog === 'confirm') {
-            void fetchOrganizeEstimate()
-              .then((e) => {
-                this.estimate = e
-              })
-              .catch(() => undefined)
-          }
         })
       ]
       try {
         const s = await fetchOrganizeState()
-        this.apply(s.phase, s.plan, s.error)
+        this.apply(s)
         this.rating = await fetchRatingProgress()
       } catch {
         // 读不到就先当空闲，主进程推过来再更新
       }
     },
-    apply(phase: OrganizePhase, plan: OrganizeFolderVO[] | null, error: string | null): void {
+    apply(s: OrganizeStateVO): void {
+      const { phase, plan, error } = s
       const wasReady = this.phase === 'PLAN_READY'
       this.phase = phase
       this.plan = plan
       this.error = error
+      this.looked = s.looked ?? null
+      if (phase !== 'IDLE' && this.dialog === 'confirm') this.close()
       // 方案刚出来：弹出来给你批
       if (phase === 'PLAN_READY' && !wasReady) {
         this.openPlan()
@@ -64,9 +62,15 @@ export const useOrganizeStore = defineStore('organize', {
       if (phase !== 'PLAN_READY' && this.dialog === 'plan') {
         this.dialog = null
       }
+      if ((phase === 'IDLE' || phase === 'ASSIGNING') && this.dialog === 'stop') {
+        this.dialog = null
+      }
     },
-    // 点底栏按钮：空闲时先估算再确认；方案好了打开方案；进行中问要不要停
+    // 打开确认框后异步读取估算，关闭或重新打开时丢弃旧请求的结果。
     async click(): Promise<void> {
+      if (this.busy || this.dialog || this.phase === 'ASSIGNING') {
+        return
+      }
       if (this.phase === 'PLAN_READY') {
         this.openPlan()
         return
@@ -75,10 +79,30 @@ export const useOrganizeStore = defineStore('organize', {
         this.dialog = 'stop'
         return
       }
+      // 本地分级还在跑：只提示，不弹确认框
+      if (this.rating.running) {
+        useToastStore().show('本地分级判完才能整理')
+        return
+      }
+      if (useLookStore().needsApiKey) {
+        useToastStore().show(useLookStore().keyHint)
+        return
+      }
+      this.estimate = null
+      this.dialog = 'confirm'
+      const request = ++this.estimateRequest
       try {
-        this.estimate = await fetchOrganizeEstimate()
-        this.dialog = 'confirm'
+        const est = await fetchOrganizeEstimate()
+        if (request !== this.estimateRequest) return
+        if (est.ratingLeft > 0) {
+          this.close()
+          useToastStore().show(`本地分级还剩 ${est.ratingLeft.toLocaleString('zh-CN')} 张，判完才能整理`)
+          return
+        }
+        this.estimate = est
       } catch (err) {
+        if (request !== this.estimateRequest) return
+        this.close()
         useToastStore().show(errText(err), 'error')
       }
     },
@@ -87,14 +111,17 @@ export const useOrganizeStore = defineStore('organize', {
       this.dialog = 'plan'
     },
     close(): void {
+      this.estimateRequest++
+      this.estimate = null
       this.dialog = null
     },
     // 开始，或方案出错后重试
     async start(): Promise<void> {
+      if (this.busy || (this.dialog === 'confirm' && !this.estimate)) return
       this.busy = true
       try {
         const s = await startOrganize()
-        this.apply(s.phase, s.plan, s.error)
+        this.apply(s)
         if (this.dialog === 'confirm') {
           this.dialog = null
         }
@@ -118,8 +145,7 @@ export const useOrganizeStore = defineStore('organize', {
       try {
         const n = await approveOrganize(plan)
         this.dialog = null
-        const more = this.rating.running ? '；剩下的判完会陆续补进来' : ''
-        useToastStore().show(n > 0 ? `整理好了 ${n} 张，在“AI 建议”里慢慢审${more}` : `这次没有能分进这些目录的图${more}`)
+        useToastStore().show(n > 0 ? `整理好了 ${n} 张，在“AI 建议”里慢慢审` : '这次没有能分进这些目录的图')
         await useGalleryStore().afterEdit()
       } catch (err) {
         useToastStore().show(errText(err), 'error')
@@ -129,11 +155,15 @@ export const useOrganizeStore = defineStore('organize', {
     },
     // 停下一键整理（已经排进看图队列的照常看完）
     async cancel(): Promise<void> {
+      const stoppedLooking = this.phase === 'LOOKING' || this.phase === 'FOLLOWING'
       this.busy = true
       try {
         const s = await cancelOrganize()
-        this.apply(s.phase, s.plan, s.error)
+        this.apply(s)
         this.dialog = null
+        if (stoppedLooking) {
+          useToastStore().show('已停止整理，剩余看图任务会继续处理')
+        }
       } catch (err) {
         useToastStore().show(errText(err), 'error')
       } finally {

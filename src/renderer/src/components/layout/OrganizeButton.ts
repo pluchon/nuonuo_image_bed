@@ -5,7 +5,7 @@ import OrganizeDialog from '@/components/dialogs/OrganizeDialog.vue'
 // 每个阶段按钮上的字
 const LABELS = {
   IDLE: '一键整理',
-  LOOKING: '整理中·看图',
+  LOOKING: '正在统计看图进度',
   PLANNING: '整理中·出方案',
   PLAN_READY: '方案待确认',
   ASSIGNING: '整理中·分图',
@@ -21,8 +21,16 @@ export default defineComponent({
     onMounted(() => {
       void org.init()
     })
-    const label = computed(() => LABELS[org.phase])
+    const label = computed(() => {
+      const l = org.looked
+      if (org.phase === 'LOOKING' && l) {
+        return `看了 ${l.done.toLocaleString('zh-CN')} / ${l.total.toLocaleString('zh-CN')} 张图`
+      }
+      return LABELS[org.phase]
+    })
     const busy = computed(() => org.phase === 'LOOKING' || org.phase === 'PLANNING' || org.phase === 'ASSIGNING' || org.phase === 'FOLLOWING')
-    return { org, label, busy }
+    // 还没开始整理、本地分级还在跑：先等它判完
+    const waiting = computed(() => org.phase === 'IDLE' && org.rating.running)
+    return { org, label, busy, waiting }
   }
 })

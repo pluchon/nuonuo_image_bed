@@ -1,5 +1,5 @@
 import OpenAI from 'openai'
-import { BAILIAN_CONFIG, CACHE_HIT_CHECK, readCloudCredentials } from '../../config/cloudConfig'
+import { BAILIAN_CONFIG, CACHE_HIT_CHECK, bailianUnavailableMessage, readCloudCredentials } from '../../config/cloudConfig'
 import { getLogger } from '../../common/logger'
 import { findRecentUsage, insertApiUsage } from '../../repositories/apiUsageRepository'
 import { assertCacheMarks, type PromptMessage } from './promptPrefix'
@@ -19,13 +19,11 @@ let client: OpenAI | null = null
 
 // 懒加载百炼兼容客户端；关闭自动重试，避免一次超时被重试成多次计费
 export function getBailianClient(): OpenAI {
-  if (client) {
-    return client
-  }
   const { dashscopeApiKey } = readCloudCredentials()
   if (!dashscopeApiKey) {
-    throw new Error('缺少环境变量 DASHSCOPE_API_KEY')
+    throw new Error(bailianUnavailableMessage('未配置百炼 API Key'))
   }
+  if (client?.apiKey === dashscopeApiKey) return client
   client = new OpenAI({
     apiKey: dashscopeApiKey,
     baseURL: BAILIAN_CONFIG.baseURL,
@@ -47,6 +45,7 @@ export interface ChatCallInput extends CallMeta {
   messages: PromptMessage[]
   tools?: unknown[]
   timeoutMs?: number
+  maxTokens?: number
 }
 
 // 对话调用的结果
@@ -126,6 +125,7 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
       model: input.model,
       messages: input.messages,
       ...(input.tools && input.tools.length > 0 ? { tools: input.tools } : {}),
+      ...(input.maxTokens !== undefined ? { max_tokens: input.maxTokens } : {}),
       // 百炼扩展参数放在顶层；思考会让输出 token 翻好几倍，诺诺的任务用不到
       enable_thinking: false
     }
@@ -155,7 +155,7 @@ export async function recordBatchUsage(meta: CallMeta, usage: unknown): Promise<
 
 // Responses 调用（看图）：图片放在最后；search 为真时带联网搜索，来源只取搜索工具返回的链接
 export async function searchCall(
-  meta: CallMeta & { instructions: string; text: string; imageDataUrl?: string; timeoutMs?: number; search?: boolean }
+  meta: CallMeta & { instructions: string; text: string; imageDataUrl?: string; timeoutMs?: number; search?: boolean; signal?: AbortSignal }
 ): Promise<SearchCallResult> {
   const t0 = Date.now()
   try {
@@ -171,13 +171,13 @@ export async function searchCall(
         ...(meta.search === false ? {} : { tools: [{ type: 'web_search' }] }),
         enable_thinking: false
       } as never,
-      { timeout: meta.timeoutMs ?? BAILIAN_CONFIG.requestTimeoutMs }
-    )) as unknown as { output?: unknown[]; output_text?: string; usage?: unknown }
-    const usage = normalizeResponsesUsage(res.usage)
+      { timeout: meta.timeoutMs ?? BAILIAN_CONFIG.requestTimeoutMs, signal: meta.signal }
+    )) as unknown as { output?: unknown[]; output_text?: string; usage?: unknown; tool_usage?: unknown }
+    const usage = normalizeResponsesUsage(res.usage, res.tool_usage)
     await record(meta, usage, Date.now() - t0)
     return { text: res.output_text ?? '', sources: collectSearchSources(res.output), usage }
   } catch (err) {
-    await record(meta, EMPTY_USAGE, Date.now() - t0, errorText(err))
+    if (!meta.signal?.aborted) await record(meta, EMPTY_USAGE, Date.now() - t0, errorText(err))
     throw err
   }
 }
