@@ -1,6 +1,7 @@
 {
   "compilerOptions": {
     "composite": true,
+    "tsBuildInfoFile": "./node_modules/.cache/typescript/node.tsbuildinfo",
     "target": "ES2023",
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -24,6 +25,7 @@
     "src/preload/**/*",
     "src/shared/**/*",
     "src/renderer/src/utils/**/*",
-    "tests/unit/**/*"
+    "tests/unit/**/*",
+    "tests/support/**/*"
   ]
 }

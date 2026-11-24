@@ -1,42 +1,30 @@
 <template>
-  <Transition name="right-panel">
-    <div v-show="open" id="right-panel" class="right-panel" :inert="!open">
-      <slot />
-    </div>
-  </Transition>
+  <div id="right-panel" class="right-panel" :class="{ 'right-panel--closed': !open }" :style="panelStyle" :inert="!open">
+    <slot />
+  </div>
 </template>
 
 <script setup lang="ts">
+import { PANEL_WIDTH, PANEL_GAP } from '@/utils/gridLayout'
+const panelStyle = { '--panel-width': PANEL_WIDTH + 'px', '--panel-gap': PANEL_GAP + 'px' }
 defineProps<{ open: boolean }>()
 </script>
 
-<style scoped lang="scss">
+<style scoped>
 .right-panel {
-  flex: none;
-  width: 300px;
-  min-height: 0;
   display: flex;
+  flex: none;
+  width: var(--panel-width);
+  min-height: 0;
+  margin-inline-start: var(--panel-gap);
+  overflow: clip;
+  transition: width 260ms ease-in-out, margin-inline-start 260ms ease-in-out;
 }
-
-.right-panel-enter-active,
-.right-panel-leave-active {
-  transition: transform 150ms ease-out, opacity 150ms ease-out;
+.right-panel--closed {
+  width: 0;
+  margin-inline-start: 0;
 }
-
-// 退出时立即释放网格列宽，整段动画只移动面板，避免每一帧重新排布图片。
-.right-panel-leave-active {
-  position: absolute;
-  inset: 0 0 0 auto;
-  pointer-events: none;
-}
-
-.right-panel-enter-from,
-.right-panel-leave-to {
-  opacity: 0;
-  transform: translateX(10px);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .right-panel-enter-active, .right-panel-leave-active { transition: none; }
+  .right-panel { transition: none; }
 }
 </style>

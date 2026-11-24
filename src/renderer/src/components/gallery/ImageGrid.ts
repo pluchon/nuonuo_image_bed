@@ -9,8 +9,9 @@ import { useSettingsStore } from '@/stores/settings'
 import { useViewerStore } from '@/stores/viewer'
 import { useViewStore } from '@/stores/view'
 import { useSuggestStore } from '@/stores/suggest'
-import { groupConsecutive, layoutRows, monthKey, monthLabel, TILE_GAP, type LayoutRow } from '@/utils/gridLayout'
+import { fluidGalleryRows, groupConsecutive, TILE_CHROME, ROW_INSET, monthKey, monthLabel, TILE_GAP } from '@/utils/gridLayout'
 import GridScrollbar from './GridScrollbar.vue'
+import GridRow from './GridRow.vue'
 
 // 按住多久再拖算系统原生拖拽（毫秒）
 export const LONG_PRESS_MS = 400
@@ -22,19 +23,18 @@ export interface GridGroup {
   label: string
   ids: number[]
   allOn: boolean
-  rows: LayoutRow[]
+  rows: ReturnType<typeof fluidGalleryRows>
   // 只在“AI 建议”视图：目标类目录（null 是没有这类建议的那组）、目录还不存在
   aiDir?: { name: string | null; isNew: boolean }
 }
 
 // 网格右侧给自绘滚动条留的窄边（和 ImageGrid.scss 的 padding-right 一致）和每行左右的内边距
 const GRID_PAD_RIGHT = 14
-const ROW_PAD_X = 2
 
-// 图片网格：按月分组、固定行高排版、单选 / Ctrl / Shift 多选、键盘移动、Ctrl + 滚轮换档
+// 图片网格：按月分组、等高行排版、多选、键盘移动和缩放。
 export default defineComponent({
   name: 'ImageGrid',
-  components: { GridScrollbar },
+  components: { GridScrollbar, GridRow },
   setup() {
     const gallery = useGalleryStore()
     const toast = useToastStore()
@@ -43,7 +43,7 @@ export default defineComponent({
     const viewStore = useViewStore()
     const suggest = useSuggestStore()
     const gridRef = ref<HTMLElement | null>(null)
-    const width = ref(0)
+    const galleryWidth = ref(0)
 
     const byId = computed(() => new Map(gallery.items.map((i) => [i.imageId, i])))
     const item = (id: number): GalleryItemVO => byId.value.get(id) as GalleryItemVO
@@ -51,11 +51,7 @@ export default defineComponent({
     const masked = (id: number): boolean => item(id).isR18 && settings.values.r18Blur
 
     // 按导入月份或拍摄月份分组；按大小、名称排序时不分组
-    const groups = computed<GridGroup[]>(() => {
-      const rowWidth = width.value - GRID_PAD_RIGHT - ROW_PAD_X * 2
-      if (rowWidth <= 0) {
-        return []
-      }
+    const partitions = computed(() => {
       const sort = gallery.nameOnly ? 'new' : gallery.sort
       // “AI 建议”视图：主进程已经按目标类目录排在一起，这里按目录分组（有这类建议时才分）
       const aiView = viewStore.page === 'gallery' && viewStore.view === 'ai'
@@ -77,20 +73,23 @@ export default defineComponent({
           label: byDir ? (dir?.name ?? '其他建议') : monthLabel(p.key),
           ids,
           allOn: gallery.multi && ids.every((id) => gallery.isSelected(id)),
-          rows: layoutRows(
-            p.items.map((i) => ({ id: i.imageId, ratio: ratioOf(i) })),
-            rowWidth,
-            gallery.rowHeight
-          ),
+          items: p.items.map((i) => ({ id: i.imageId, ratio: ratioOf(i) })),
           aiDir: dir === undefined ? undefined : { name: dir?.name ?? null, isNew: dir?.isNew ?? false }
         }
       })
     })
 
+    const groups = computed<GridGroup[]>(() => {
+      const fullWidth = galleryWidth.value - GRID_PAD_RIGHT - ROW_INSET * 2
+      if (fullWidth <= TILE_CHROME) return []
+      return partitions.value.map(({ items, ...group }) => ({
+        ...group, rows: fluidGalleryRows(items, fullWidth, gallery.rowHeight)
+      }))
+    })
+
     // 大图库给每行保留准确的高度，只在视口附近挂载卡片。所有行共用一个观察器。
     const virtual = computed(() => gallery.items.length > 200)
     const visibleRows = shallowReactive(new Set<string>())
-    const rowStyle = computed(() => ({ '--tile-row-height': `${gallery.rowHeight + 40}px` }))
     let rowObserver: IntersectionObserver | undefined
     const mountRow = ({ el }: VNode): void => {
       rowObserver ??= new IntersectionObserver((entries) => {
@@ -111,15 +110,23 @@ export default defineComponent({
     }
 
     // 按下的时间：按住约 0.4 秒再拖是系统原生拖拽（带出原文件到别的软件），直接拖是拖到侧栏源目录
-    let pressAt = 0
-    const onTileDown = (): void => {
-      pressAt = Date.now()
+    let pressAt: number | null = null
+    let moveAt: number | null = null
+    const onTileDown = (event: MouseEvent): void => {
+      pressAt = event.button === 0 ? event.timeStamp : null
+      moveAt = null
+    }
+    const onGridMove = (event: MouseEvent): void => {
+      if (pressAt !== null && (event.buttons & 1)) moveAt = event.timeStamp
     }
 
     // 开始拖：跟手的是一个小方块缩略图，多张时角上显示张数（只能拖到侧栏的源目录上）
     const onDragStart = (e: DragEvent, id: number): void => {
       const ids = gallery.startDrag(id)
-      if (Date.now() - pressAt >= LONG_PRESS_MS) {
+      // Chromium 的 dragstart 沿用按下时间。采用触发拖动的鼠标移动时间，避免渲染延迟影响判断。
+      const longPress = pressAt !== null && (moveAt ?? performance.now()) - pressAt >= LONG_PRESS_MS
+      pressAt = null
+      if (longPress) {
         e.preventDefault()
         gallery.endDrag()
         const fileIds = ids.map((x) => item(x)).filter((p) => !p.missing && !p.offline).map((p) => p.fileId)
@@ -192,7 +199,7 @@ export default defineComponent({
 
     // ↑ / ↓：跳到上一行或下一行里水平位置最近的那张
     const verticalNeighbor = (id: number, dir: -1 | 1): number | null => {
-      const rows = groups.value.flatMap((g) => g.rows)
+      const rows = groups.value.flatMap(g => g.rows)
       const centers = rows.map((r) => {
         let x = 0
         return r.tiles.map((t) => {
@@ -213,7 +220,7 @@ export default defineComponent({
     // 网格的键盘操作；焦点在输入框里或对话框开着时不处理
     const onKey = (e: KeyboardEvent): void => {
       const el = e.target as HTMLElement | null
-      if (hasInteractiveModal() || el?.matches('input, textarea, select') || el?.isContentEditable) {
+      if (hasInteractiveModal() || el?.closest('.filter-bar, .filter-chips') || el?.matches('input, textarea, select') || el?.isContentEditable) {
         return
       }
       // Delete：删除选中的图（走确认）
@@ -276,12 +283,11 @@ export default defineComponent({
 
     let observer: ResizeObserver | null = null
     onMounted(() => {
-      if (gridRef.value) {
-        width.value = gridRef.value.clientWidth
-        observer = new ResizeObserver(() => {
-          width.value = gridRef.value?.clientWidth ?? 0
-        })
-        observer.observe(gridRef.value)
+      const container = gridRef.value?.closest('.gallery--main')
+      if (container) {
+        galleryWidth.value = container.clientWidth
+        observer = new ResizeObserver(() => { galleryWidth.value = container.clientWidth })
+        observer.observe(container)
       }
       window.addEventListener('keydown', onKey)
     })
@@ -309,6 +315,6 @@ export default defineComponent({
       }
     )
 
-    return { gallery, viewer, suggest, gridRef, groups, rowStyle, virtual, visibleRows, mountRow, unmountRow, item, masked, thumbUrl, onTileClick, onTileDown, onDragStart, onWheel }
+    return { gallery, viewer, suggest, gridRef, groups, virtual, visibleRows, mountRow, unmountRow, item, masked, thumbUrl, onTileClick, onTileDown, onGridMove, onDragStart, onWheel }
   }
 })

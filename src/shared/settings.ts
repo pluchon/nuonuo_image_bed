@@ -58,7 +58,7 @@ export interface AppSettings {
   watchChanges: boolean
   scanFormats: ScanFormat[]
   skipSmall: SkipSmall
-  // 类目录保存的位置；为空时用默认的 D:\诺诺图床
+  // 兼容旧版保存的类目录路径，只读。
   categoryHome: string | null
 }
 
@@ -89,5 +89,4 @@ export type SettingKey = keyof AppSettings
 export const AI_CREDENTIAL_KEYS = ['dashscopeApiKey', 'aliyunAccessKeyId', 'aliyunAccessKeySecret'] as const
 export type AiCredentialKey = (typeof AI_CREDENTIAL_KEYS)[number]
 export type AiCredentialPatch = Partial<Record<AiCredentialKey, string | null>>
-export type AiCredentialStatus = Record<AiCredentialKey, 'saved' | 'environment' | 'missing'> & { localOnly?: boolean }
-export const TOKEN_PLAN_LOCAL_HINT = '当前为套餐本地模式，此操作需要云端模型。'
+export type AiCredentialStatus = Record<AiCredentialKey, 'saved' | 'environment' | 'missing'>

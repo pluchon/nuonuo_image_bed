@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { copyFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import sharp from 'sharp'
 import type { Page } from 'playwright'
@@ -52,6 +52,17 @@ describe('诺诺看图和 AI 建议', () => {
     const embeddings = async () => (await bailianRequests(app)).filter((route) => route === 'multimodal-embedding').length
     expect(await embeddings()).toBe(0)
     await page.getByRole('button', { name: '全部采用' }).click()
+    await page.locator('.gallery__empty').waitFor()
+    const category = join(dirs.library, '已归档')
+    mkdirSync(category, { recursive: true })
+    for (const filename of ['a.jpg', 'b.jpg']) {
+      copyFileSync(join(source, filename), join(category, filename))
+    }
+    expect((await page.evaluate(() => window.api.scan.start(null))).ok).toBe(true)
+    const policy = () => page.evaluate(() => window.api.ai.policy())
+    await expect.poll(policy).toMatchObject({ ok: true, data: { dailyLimit: 0, pendingImages: 1 } })
+    expect(await embeddings()).toBe(0)
+    expect((await page.evaluate(() => window.api.ai.embeddingLimit(2))).ok).toBe(true)
     await expect.poll(embeddings, { timeout: 10_000 }).toBe(1)
     await page.waitForTimeout(700)
     expect(await embeddings()).toBe(1)
@@ -130,15 +141,22 @@ describe('诺诺看图和 AI 建议', () => {
     await page.click('.assist__copy')
     await page.waitForSelector('.app-toast:has-text("已复制提示词")')
     const prompt = await page.evaluate(() => navigator.clipboard.readText())
-    expect(prompt).toContain('## 输出格式')
-    await page.fill('.assist__input', '没有代码块')
-    await page.waitForSelector('.assist__bad')
-    await page.fill('.assist__input', '```json\n{"name": "外部起的名字", "tags": ["测试标签"], "source": ""}\n```')
-    await page.waitForSelector('.assist__count:has-text("识别到 2 条")')
-    await page.waitForTimeout(300)
+    expect(prompt).toContain('根据画面自由选取贴切的标签')
+    const input = page.locator('.assist__input')
+    const submit = page.getByRole('button', { name: '交给诺诺整理' })
+    const waiting = page.getByRole('button', { name: '诺诺在等' })
+    expect(await waiting.isDisabled()).toBe(true)
+    const before = (await bailianRequests(app)).length
+    await input.fill('```json\n{"name": "外部起的名字", "tags": ["测试标签"]}\n```')
     await shot(page, 'look-light-assist')
-    await page.click('.assist__hand')
-    await page.waitForSelector('.app-toast:has-text("诺诺整理好了")')
+    await submit.click()
+    await waiting.waitFor()
+    expect((await bailianRequests(app)).length).toBe(before)
+    await input.fill('```markdown\n这幅画很适合用蓝调夜景做标签。\n```')
+    expect((await bailianRequests(app)).length).toBe(before)
+    await submit.click()
+    await waiting.waitFor()
+    expect((await bailianRequests(app)).length).toBe(before + 1)
     expect(await navCount(page, 'AI 建议')).toBe('1')
 
     // 深色下看一遍建议卡和队列卡

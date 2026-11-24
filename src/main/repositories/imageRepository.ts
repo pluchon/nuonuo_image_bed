@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { getDatabase } from '../db/client'
 import { image, imageAiResult } from '../db/schema'
 
@@ -6,7 +6,6 @@ export type ImageEntity = typeof image.$inferSelect
 export type NewImage = typeof image.$inferInsert
 
 // 缩略图状态：0 还没生成，1 已生成，2 生成失败（无法预览）
-export const THUMB_PENDING = 0
 export const THUMB_READY = 1
 export const THUMB_FAILED = 2
 
@@ -67,7 +66,7 @@ export async function updateR18(ids: number[], isR18: boolean, onlyPendingReview
 // 还没分级的图：指定了 id 的（你正在看的）只在这些里找；否则最新导入的在前（老图在后台慢慢判）
 export async function findRatingCandidates(limit: number, onlyIds?: number[]): Promise<Array<{ id: number; contentHash: string }>> {
   const { db } = getDatabase()
-  const conds = [eq(image.deleteState, 0), isNull(image.ratingSource), eq(image.thumbReady, THUMB_READY)]
+  const conds = [ratingCandidate]
   if (onlyIds) {
     if (onlyIds.length === 0) {
       return []
@@ -82,13 +81,15 @@ export async function findRatingCandidates(limit: number, onlyIds?: number[]): P
     .limit(limit)
 }
 
+export const ratingCandidate = and(eq(image.deleteState, 0), isNull(image.ratingSource), eq(image.thumbReady, THUMB_READY))
+
 // 还有多少张等着本地分级（进度条的分母）
 export async function countRatingCandidates(): Promise<number> {
   const { db } = getDatabase()
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(image)
-    .where(and(eq(image.deleteState, 0), isNull(image.ratingSource), eq(image.thumbReady, THUMB_READY)))
+    .where(ratingCandidate)
   return Number(row?.n ?? 0)
 }
 
@@ -107,12 +108,6 @@ export async function saveModelRating(
     .where(and(eq(image.id, id), isNull(image.ratingSource)))
     .returning({ id: image.id })
   return rows.length > 0
-}
-
-// 只更新缩略图状态
-export async function updateImageThumb(id: number, thumbReady: number): Promise<void> {
-  const { db } = getDatabase()
-  await db.update(image).set({ thumbReady }).where(eq(image.id, id))
 }
 
 // 全部图片的内容哈希（含逻辑删除的：它们还可能被恢复，缩略图留着）
