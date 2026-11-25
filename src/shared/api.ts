@@ -88,6 +88,8 @@ export const IpcChannel = {
   lookRetry: 'look:retry',
   lookNow: 'look:now',
   lookCancelAll: 'look:cancelAll',
+  lookRefreshSuggestion: 'look:refreshSuggestion',
+  lookRefreshStatus: 'look:refreshStatus',
   suggestionList: 'suggestion:list',
   suggestionDecide: 'suggestion:decide',
   suggestionAcceptAll: 'suggestion:acceptAll',
@@ -101,6 +103,10 @@ export const IpcChannel = {
   organizeStart: 'organize:start',
   organizeApprove: 'organize:approve',
   organizeCancel: 'organize:cancel',
+  reorganizeEstimate: 'reorganize:estimate',
+  reorganizeDismissEstimate: 'reorganize:dismissEstimate',
+  reorganizeResetToSource: 'reorganize:resetToSource',
+  reorganizeRelook: 'reorganize:relook',
   windowSetTheme: 'window:setTheme',
   windowMinimize: 'window:minimize',
   windowToggleMaximize: 'window:toggleMaximize',
@@ -126,6 +132,7 @@ export interface CacheCleanVO {
 // 主进程主动推给渲染进程的事件
 export const IpcEvent = {
   aiCompaction: 'ai:compaction',
+  aiStream: 'ai:stream',
   // 扫描状态变化：开始、进度、结束都推同一个结构
   scanState: 'scan:state',
   // 一批文件操作真正执行完（删除进回收站之后），带上失败的数量和原因
@@ -531,6 +538,13 @@ export interface AiCompactResult {
   checkpoint: { messageId: number; usage: AiContextUsage } | null
 }
 
+export interface AiStreamEvent {
+  conversationId: number
+  kind: 'status' | 'delta' | 'reset' | 'done' | 'error'
+  text?: string
+  tool?: string
+}
+
 export interface AiPolicyVO {
   pendingImages: number
   confirmedFolders: number
@@ -651,6 +665,17 @@ export interface LookStateVO {
   rows: LookRowVO[]
   canCancel: boolean
   needsApiKey: boolean
+  reorganizing: boolean
+  activeImageIds: number[]
+}
+
+export const SUGGESTION_REFRESH_DEEP_AT = 3
+export const SUGGESTION_REFRESH_MAX = 5
+
+export interface SuggestionRefreshStatusVO {
+  refreshCount: number
+  maxRefreshes: number
+  active: boolean
 }
 
 export const LOOK_KEY_HINT = '请在「设置 → AI」中配置百炼 API Key'
@@ -722,6 +747,28 @@ export interface OrganizeEstimateVO {
   yuan: number
   // 本地分级还剩多少张没判；全部判完后才能开始整理。
   ratingLeft: number
+}
+
+// 重新整理：开始前的估算（已整理总数，以及若选择“重新 AI 整理”要重看多少张、大概多少 token 和钱）
+export interface ReorganizeEstimateVO {
+  organizedCount: number
+  toLook: number
+  tokens: number
+  yuan: number
+  ratingLeft: number
+}
+
+// 重新整理“归回源目录”的结果
+export interface ReorganizeResetResultVO {
+  resetImages: number
+  removedCopies: number
+  movedToSource: number
+  skippedOnlyInCategory: number
+}
+
+// 重新整理“重新 AI 整理”的入队结果
+export interface ReorganizeRelookResultVO {
+  enqueued: number
 }
 
 // 批好的方案最多几个目录、每个目录最多几个词

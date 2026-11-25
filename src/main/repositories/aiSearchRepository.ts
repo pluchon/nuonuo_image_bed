@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { getDatabase } from '../db/client'
 import { col, likeEscape } from '../db/sqlUtil'
 import { aiJob, image, imageEmbedding, imageFile, imageTag, libraryRoot, tag, tagAlias } from '../db/schema'
+import type { WdCharacterHint } from '../services/rating/ratingProtocol'
 import { hasPendingSuggestion } from './aiResultRepository'
 
 // 诺诺找图的检索条件（服务层已经解析好：词已对到标签 id，对不上的留作关键词）
@@ -49,10 +50,12 @@ export function categoryPosition(dirs?: AiSearchFilter['dirs']): SQL {
   if (dirs?.length === 0) return sql`false`
   const category = sql`${col(libraryRoot.kind)} = 'CATEGORY' and strpos(${relativePath}, '/') > 0`
   if (!dirs) return category
-  const positions = dirs.map(({ rootId, prefix }) =>
-    prefix
-      ? sql`(${col(imageFile.rootId)} = ${rootId} and starts_with(lower(${relativePath}), ${prefix.toLowerCase() + '/'}))`
-      : sql`${col(imageFile.rootId)} = ${rootId}`)
+  const positions = dirs.map(({ rootId, prefix }) => {
+    const norm = prefix.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    return norm
+      ? sql`(${col(imageFile.rootId)} = ${rootId} and starts_with(lower(${relativePath}), ${norm.toLowerCase() + '/'}))`
+      : sql`${col(imageFile.rootId)} = ${rootId}`
+  })
   return sql`${category} and (${sql.join(positions, sql` or `)})`
 }
 
@@ -65,6 +68,14 @@ function aliveIn(dirs: AiSearchFilter['dirs'], categoryOnly = true): SQL {
 export async function hasSearchableImage(dirs: AiSearchFilter['dirs'], includeR18: boolean): Promise<boolean> {
   const rows = await getDatabase().db.select({ id: image.id }).from(image).where(and(
     eq(image.deleteState, 0), includeR18 ? undefined : eq(image.isR18, false), confirmedForSearch, aliveIn(dirs)
+  )).limit(1)
+  return rows.length > 0
+}
+
+// 检查指定目录范围内是否存在未删除图片（不要求已确认标签），用于区分“空目录”和“图片尚待确认标签/复核”。
+export async function hasAnyImageInScope(dirs: AiSearchFilter['dirs'], includeR18: boolean): Promise<boolean> {
+  const rows = await getDatabase().db.select({ id: image.id }).from(image).where(and(
+    eq(image.deleteState, 0), includeR18 ? undefined : eq(image.isR18, false), aliveIn(dirs)
   )).limit(1)
   return rows.length > 0
 }
@@ -137,23 +148,39 @@ export async function findSearchVisualFeatures(imageId: number) {
   return row
 }
 
-// 批量判断具有当前版本识别记录的普通图，只返回编号和是否匹配。调用处提供本轮可见候选。
-export async function cachedFeatureMatches(ids: number[], revision: string, required: string, anyOf: string[], ambiguous: string[]) {
-  if (!ids.length) return []
+// 批量按通用标签条件匹配具有当前版本识别记录的普通图。返回编号和是否匹配（ambiguous 命中时为 null）。
+export async function matchCachedVisualFeatures(
+  ids: number[],
+  revision: string,
+  includeTags: string[],
+  excludeTags: string[] = [],
+  ambiguousTags: string[] = []
+): Promise<Array<{ id: number; matches: boolean | null }>> {
+  if (!ids.length || (!includeTags.length && !excludeTags.length)) return []
   const tags = sql`(${image.visualFeatures}->'tags')`
+  const includeOk = includeTags.length ? sql`${tags} ?& ${sql.param(includeTags)}::text[]` : sql`true`
+  const excludeOk = excludeTags.length ? sql`not (${tags} ?| ${sql.param(excludeTags)}::text[])` : sql`true`
+  const expr = ambiguousTags.length
+    ? sql<boolean | null>`case when not (${includeOk} and ${excludeOk}) then false when ${tags} ?| ${sql.param(ambiguousTags)}::text[] then null else true end`
+    : sql<boolean | null>`(${includeOk} and ${excludeOk})`
   return getDatabase().db.select({
     id: image.id,
-    matches: sql<boolean | null>`case when not (${tags} ? ${required} and ${tags} ?| ${sql.param(anyOf)}::text[]) then false
-      when ${tags} ?| ${sql.param(ambiguous)}::text[] then null else true end`
+    matches: expr
   }).from(image).where(and(
     sql`${image.id} = any(${sql.param(ids)}::bigint[])`, eq(image.isR18, false),
     sql`${image.visualFeatures}->>'revision' = ${revision} and jsonb_typeof(${tags}) = 'array'`
   ))
 }
 
-export async function saveSearchVisualFeatures(imageId: number, revision: string, tags: string[]): Promise<boolean> {
+export async function saveSearchVisualFeatures(
+  imageId: number,
+  revision: string,
+  tags: string[],
+  characters?: WdCharacterHint[]
+): Promise<boolean> {
+  const visualFeatures = { revision, tags, ...(characters !== undefined ? { characters } : {}) }
   const rows = await getDatabase().db.update(image)
-    .set({ visualFeatures: { revision, tags } })
+    .set({ visualFeatures })
     .where(visualFeatureScope(imageId))
     .returning({ id: image.id })
   return rows.length > 0
@@ -295,14 +322,18 @@ export async function findTagNamesOf(imageIds: number[]): Promise<Map<number, st
   return out
 }
 
-// 标签词表：每个标签的名字、别名、分类，以及是否用在至少一张非 R-18 图上
-export async function findVocabulary(searchOnly = false): Promise<Array<{ id: number; name: string; categoryId: number; aliases: string[]; general: boolean }>> {
+// 标签词表：每个标签的名字、别名、分类，以及是否用在至少一张非 R-18 图上；传 dirs 时按所选类目录作用域过滤。
+export async function findVocabulary(
+  searchOnly = false,
+  dirs?: AiSearchFilter['dirs'],
+  includeR18 = false
+): Promise<Array<{ id: number; name: string; categoryId: number; aliases: string[]; general: boolean }>> {
   const { db } = getDatabase()
   const used = (onlyGeneral: boolean) => sql<boolean>`exists (select 1 from ${imageTag} join ${image} on ${col(image.id)} = ${col(imageTag.imageId)}
     where ${col(imageTag.tagId)} = ${col(tag.id)} and ${acceptedTag} and ${col(image.deleteState)} = 0
-    and not ${hasPendingSuggestion} and ${aliveIn(undefined, searchOnly)} ${onlyGeneral ? sql`and ${col(image.isR18)} = false` : sql``})`
+    and not ${hasPendingSuggestion} and ${aliveIn(dirs, searchOnly)} ${onlyGeneral ? sql`and ${col(image.isR18)} = false` : sql``})`
   const tags = await db.select({ id: tag.id, name: tag.name, categoryId: tag.categoryId, general: used(true) }).from(tag)
-    .where(and(eq(tag.deleteState, 0), searchOnly ? used(false) : undefined)).orderBy(tag.id)
+    .where(and(eq(tag.deleteState, 0), searchOnly ? used(dirs !== undefined && !includeR18) : undefined)).orderBy(tag.id)
   const aliases = await db
     .select({ tagId: tagAlias.tagId, name: tagAlias.name })
     .from(tagAlias)
@@ -328,7 +359,7 @@ export async function findDirNames(): Promise<Array<{ rootId: number; kind: 'SOU
 // 一张图给模型看的信息：名字、文件名、尺寸、是否 R-18
 export async function findImageBrief(
   imageId: number,
-  search?: { dirs: AiSearchFilter['dirs'] }
+  search?: { dirs: AiSearchFilter['dirs']; includeR18?: boolean }
 ): Promise<{ id: number; displayName: string | null; relPath: string | null; width: number | null; height: number | null; isR18: boolean; description: string | null } | undefined> {
   const { db } = getDatabase()
   const [row] = await db
@@ -346,7 +377,7 @@ export async function findImageBrief(
         and ${search ? categoryPosition(search.dirs) : sql`true`} order by ${col(imageFile.id)} limit 1)`
     })
     .from(image)
-    .where(and(eq(image.id, imageId), eq(image.deleteState, 0), search ? and(confirmedForSearch, aliveIn(search.dirs), eq(image.isR18, false)) : undefined))
+    .where(and(eq(image.id, imageId), eq(image.deleteState, 0), search ? and(confirmedForSearch, aliveIn(search.dirs), search.includeR18 ? undefined : eq(image.isR18, false)) : undefined))
     .limit(1)
   return row
 }

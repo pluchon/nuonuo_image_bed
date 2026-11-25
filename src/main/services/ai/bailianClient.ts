@@ -50,6 +50,7 @@ export interface ChatCallInput extends CallMeta {
   requiredTool?: string
   timeoutMs?: number
   maxTokens?: number
+  onDelta?: (delta: string) => void
 }
 
 // 对话调用的结果
@@ -135,8 +136,69 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
       // 百炼扩展参数放在顶层；思考会让输出 token 翻好几倍，诺诺的任务用不到
       enable_thinking: false
     }
+    const timeout = input.timeoutMs ?? BAILIAN_CONFIG.chatTimeoutMs
+    if (input.onDelta) {
+      const { data: stream, response } = (await getBailianClient().chat.completions
+        .create({ ...body, stream: true, stream_options: { include_usage: true } } as never, {
+          timeout,
+          signal: input.signal
+        })
+        .withResponse()) as unknown as {
+        data: AsyncIterable<OpenAI.Chat.Completions.ChatCompletionChunk>
+        response: Response
+      }
+      const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+      if (contentType.includes('application/json') && !response.bodyUsed) {
+        const res = (await response.json()) as OpenAI.Chat.Completions.ChatCompletion
+        const usage = normalizeChatUsage(res.usage)
+        await record(input, usage, Date.now() - t0)
+        const choice = res.choices[0]
+        if (typeof choice.message.content === 'string' && choice.message.content.length > 0) {
+          input.onDelta(choice.message.content)
+        }
+        return { message: choice.message, finishReason: choice.finish_reason, usage, cacheUsage: reportedChatCache(res.usage) }
+      }
+      let text = ''
+      let finishReason: string | null = null
+      let rawUsage: unknown
+      const toolCallMap = new Map<number, OpenAI.Chat.Completions.ChatCompletionMessageFunctionToolCall>()
+      for await (const chunk of stream) {
+        const choice = chunk.choices?.[0]
+        const delta = choice?.delta
+        if (typeof delta?.content === 'string' && delta.content.length > 0) {
+          text += delta.content
+          input.onDelta(delta.content)
+        }
+        if (delta?.tool_calls) {
+          for (const tc of delta.tool_calls) {
+            const idx = tc.index ?? 0
+            const entry = toolCallMap.get(idx) ?? {
+              id: '',
+              type: 'function' as const,
+              function: { name: '', arguments: '' }
+            }
+            if (tc.id) entry.id = tc.id
+            if (tc.function?.name) entry.function.name += tc.function.name
+            if (tc.function?.arguments) entry.function.arguments += tc.function.arguments
+            toolCallMap.set(idx, entry)
+          }
+        }
+        if (choice?.finish_reason) finishReason = choice.finish_reason
+        if (chunk.usage) rawUsage = chunk.usage
+      }
+      const toolCalls = [...toolCallMap.entries()].sort((a, b) => a[0] - b[0]).map(([, tc]) => tc)
+      const message: OpenAI.Chat.Completions.ChatCompletionMessage = {
+        role: 'assistant',
+        content: text || null,
+        refusal: null,
+        ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {})
+      }
+      const usage = normalizeChatUsage(rawUsage)
+      await record(input, usage, Date.now() - t0)
+      return { message, finishReason, usage, cacheUsage: reportedChatCache(rawUsage) }
+    }
     const res = await getBailianClient().chat.completions.create(body as never, {
-      timeout: input.timeoutMs ?? BAILIAN_CONFIG.chatTimeoutMs,
+      timeout,
       signal: input.signal
     })
     const usage = normalizeChatUsage(res.usage)
@@ -162,7 +224,16 @@ export async function recordBatchUsage(meta: CallMeta, usage: unknown): Promise<
 
 // Responses 调用（看图）：图片放在最后；search 为真时带联网搜索，来源只取搜索工具返回的链接
 export async function searchCall(
-  meta: CallMeta & { instructions: string; text: string; imageDataUrl?: string; timeoutMs?: number; search?: boolean; signal?: AbortSignal }
+  meta: CallMeta & {
+    instructions: string
+    text: string
+    imageDataUrl?: string
+    timeoutMs?: number
+    search?: boolean
+    enableThinking?: boolean
+    thinkingBudget?: number
+    signal?: AbortSignal
+  }
 ): Promise<SearchCallResult> {
   const t0 = Date.now()
   try {
@@ -176,7 +247,8 @@ export async function searchCall(
         instructions: meta.instructions,
         input: [{ role: 'user', content }],
         ...(meta.search === false ? {} : { tools: [{ type: 'web_search' }] }),
-        enable_thinking: false
+        enable_thinking: meta.enableThinking === true,
+        ...(meta.enableThinking && meta.thinkingBudget ? { thinking_budget: meta.thinkingBudget } : {})
       } as never,
       { timeout: meta.timeoutMs ?? BAILIAN_CONFIG.requestTimeoutMs, signal: meta.signal }
     )) as unknown as { output?: unknown[]; output_text?: string; usage?: unknown; tool_usage?: unknown }

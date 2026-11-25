@@ -4,7 +4,7 @@ import { col } from '../db/sqlUtil'
 import { aiJob, image, imageAiResult, imageTag } from '../db/schema'
 import { setImmediate as yieldToIpc } from 'node:timers/promises'
 import { ratingCandidate } from './imageRepository'
-import { writeSettings } from './appSettingRepository'
+import { upsertWorkflow, type WorkflowNext } from './aiWorkflowRepository'
 
 export type AiResultEntity = typeof imageAiResult.$inferSelect
 export type AiJobEntity = typeof aiJob.$inferSelect
@@ -102,13 +102,153 @@ export async function updateFieldStatus(id: number, fieldStatus: Record<string, 
 }
 
 // 建议和任务完成状态同时落盘，避免重启后重复处理已收到的结果。
-export async function completeLookJob(id: number, row: typeof imageAiResult.$inferInsert, description: string): Promise<boolean> {
+export async function completeLookJob(
+  id: number,
+  row: typeof imageAiResult.$inferInsert,
+  description: string,
+  supersedePendingIdentify = false
+): Promise<boolean> {
   return getDatabase().db.transaction(async (tx) => {
-    const changed = await tx.update(aiJob).set({ status: 'DONE', error: null, finishedAt: new Date(), payload: null })
-      .where(and(eq(aiJob.id, id), eq(aiJob.kind, 'LOOK'), eq(aiJob.status, 'RUNNING'))).returning({ id: aiJob.id })
+    const changed = await tx
+      .update(aiJob)
+      .set({
+        status: 'DONE',
+        error: null,
+        finishedAt: new Date(),
+        payload: sql`CASE WHEN ${aiJob.payload}->>'refreshSuggestion' = 'true' THEN ${aiJob.payload} ELSE NULL END`
+      })
+      .where(and(eq(aiJob.id, id), eq(aiJob.kind, 'LOOK'), eq(aiJob.status, 'RUNNING')))
+      .returning({ id: aiJob.id })
     if (changed.length === 0) return false
+    if (supersedePendingIdentify) {
+      await tx
+        .update(imageAiResult)
+        .set({ deleteState: 1 })
+        .where(
+          and(
+            eq(imageAiResult.imageId, row.imageId),
+            eq(imageAiResult.deleteState, 0),
+            eq(imageAiResult.kind, 'IDENTIFY'),
+            sql`coalesce(${imageAiResult.fieldStatus}->>'r18Review', '') <> 'PENDING'`,
+            sql`exists (
+              select 1 from jsonb_each_text(coalesce(${imageAiResult.fieldStatus}, '{}'::jsonb)) as f
+              where f.value = 'PENDING'
+            )`
+          )
+        )
+    }
     await tx.insert(imageAiResult).values(row)
     await fillDescription(tx, row.imageId, description)
+    return true
+  })
+}
+
+export async function countSuggestionRefreshes(imageId: number): Promise<number> {
+  const { db } = getDatabase()
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(aiJob)
+    .where(
+      and(
+        eq(aiJob.kind, 'LOOK'),
+        eq(aiJob.imageId, imageId),
+        eq(aiJob.deleteState, 0),
+        inArray(aiJob.status, ['QUEUED', 'RUNNING', 'DONE']),
+        sql`${aiJob.payload}->>'refreshSuggestion' = 'true'`
+      )
+    )
+  return Number(row?.n ?? 0)
+}
+
+export async function findPendingIdentifyAttempt(imageId: number): Promise<ExistingLookContext | null> {
+  const { pg } = getDatabase()
+  const res = await pg.query<{ result: Record<string, unknown> | null; field_status: Record<string, FieldState> | null }>(
+    `SELECT a.result, a.field_status
+       FROM image_ai_result a
+       JOIN image i ON i.id = a.image_id
+      WHERE a.image_id = $1
+        AND a.delete_state = 0
+        AND a.kind = 'IDENTIFY'
+        AND i.delete_state = 0
+        AND i.is_r18 = false
+      ORDER BY a.id ASC`,
+    [imageId]
+  )
+  let displayName: string | null = null
+  let source: string | null = null
+  const characters: string[] = []
+  const works: string[] = []
+  const tags: string[] = []
+  for (const row of res.rows) {
+    const status = row.field_status ?? {}
+    const result = row.result ?? {}
+    if (status.name === 'PENDING' && !displayName && typeof result.name === 'string' && result.name.trim()) {
+      displayName = result.name.trim()
+    }
+    if (status.who === 'PENDING' && typeof result.character === 'string' && result.character.trim() && !characters.includes(result.character.trim())) {
+      characters.push(result.character.trim())
+    }
+    if (status.work === 'PENDING' && typeof result.work === 'string' && result.work.trim() && !works.includes(result.work.trim())) {
+      works.push(result.work.trim())
+    }
+    if (status.src === 'PENDING' && !source && typeof result.source === 'string' && result.source.trim()) {
+      source = result.source.trim()
+    }
+    for (const [key, state] of Object.entries(status)) {
+      if (state === 'PENDING' && key.startsWith('tag:')) {
+        const tagName = key.slice(4).trim()
+        if (tagName && !tags.includes(tagName)) {
+          tags.push(tagName)
+        }
+      }
+    }
+  }
+  if (!displayName && !source && characters.length === 0 && works.length === 0 && tags.length === 0) {
+    return null
+  }
+  return { displayName, source, characters, works, tags, categoryDir: null }
+}
+
+export async function enqueueSuggestionRefresh(
+  imageId: number,
+  refreshRound: number,
+  forceThinking: boolean
+): Promise<boolean> {
+  const { db } = getDatabase()
+  return db.transaction(async (tx) => {
+    const [active] = await tx
+      .select({ id: aiJob.id })
+      .from(aiJob)
+      .where(
+        and(
+          eq(aiJob.kind, 'LOOK'),
+          eq(aiJob.imageId, imageId),
+          eq(aiJob.deleteState, 0),
+          inArray(aiJob.status, ['QUEUED', 'RUNNING'])
+        )
+      )
+      .limit(1)
+    if (active) {
+      return false
+    }
+    await tx
+      .update(aiJob)
+      .set({ status: 'CANCELLED', remoteId: null, finishedAt: new Date() })
+      .where(
+        and(
+          eq(aiJob.kind, 'LOOK'),
+          eq(aiJob.imageId, imageId),
+          eq(aiJob.deleteState, 0),
+          eq(aiJob.status, 'FAILED'),
+          sql`${aiJob.error} is distinct from ${LOOK_CONTENT_REJECTED}`
+        )
+      )
+    await tx.insert(aiJob).values({
+      kind: 'LOOK',
+      imageId,
+      priority: 0,
+      payload: { refreshSuggestion: true, refreshRound, forceThinking }
+    })
     return true
   })
 }
@@ -180,7 +320,10 @@ export async function countOrganizeEstimate(signal?: AbortSignal): Promise<{ toL
 }
 
 // 整理状态、起始时间和看图任务同时落盘。退出后可以恢复同一轮整理。
-export async function enqueueOrganizeLooks(settings: Array<{ key: string; value: unknown }>): Promise<number> {
+export async function enqueueOrganizeLooks<T>(
+  workflow: WorkflowNext<T>,
+  expectedVersion?: number
+): Promise<{ enqueued: number; version: number }> {
   const { db } = getDatabase()
   return db.transaction(async (tx) => {
     // 旧失败任务保留原完成时间，避免计入新一轮进度。
@@ -188,8 +331,8 @@ export async function enqueueOrganizeLooks(settings: Array<{ key: string; value:
       .where(and(eq(aiJob.kind, 'LOOK'), eq(aiJob.status, 'FAILED'), sql`${aiJob.error} IS DISTINCT FROM ${LOOK_CONTENT_REJECTED}`))
     const images = await tx.select({ id: image.id }).from(image).where(lookCandidateWhere(new Date(0), true)).orderBy(asc(image.id))
     await insertLookRows(tx, images.map(({ id }) => id), 0)
-    await writeSettings(tx, settings)
-    return images.length
+    const saved = await upsertWorkflow('ORGANIZE', 'default', workflow, expectedVersion, tx)
+    return { enqueued: images.length, version: saved.version }
   })
 }
 
@@ -353,7 +496,15 @@ export async function updateJob(id: number, patch: Partial<Pick<AiJobEntity, 'st
 export async function requeueLookJob(id: number, priority?: number): Promise<void> {
   const failed = eq(aiJob.status, 'FAILED')
   await getDatabase().db.update(aiJob)
-    .set({ status: 'QUEUED', remoteId: null, payload: null, error: null, startedAt: null, finishedAt: null, priority })
+    .set({
+      status: 'QUEUED',
+      remoteId: null,
+      payload: sql`CASE WHEN ${aiJob.payload}->>'refreshSuggestion' = 'true' THEN ${aiJob.payload} WHEN ${aiJob.payload}->>'reorganize' = 'true' THEN '{"reorganize":true}'::jsonb ELSE NULL END`,
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+      priority
+    })
     .where(and(eq(aiJob.id, id), eq(aiJob.kind, 'LOOK'), eq(aiJob.deleteState, 0),
       priority === undefined ? failed : or(failed, and(eq(aiJob.status, 'QUEUED'), isNull(aiJob.remoteId)))))
 }
@@ -433,30 +584,31 @@ export async function allowedLookImages(ids: number[]): Promise<Set<number>> {
   return new Set(rows.map(row => Number(row.id)))
 }
 
-// 一张图看图要用的信息：代表文件的位置、名字、元信息、分级状态
-export async function findLookInfo(imageId: number, categoryOnly = false): Promise<
-  | {
-      id: number
-      contentHash: string
-      displayName: string | null
-      exif: unknown
-      isR18: boolean
-      // 上云闸门放行：本地模型判过且不是明显 R-18，或你手动关过 R-18
-      cloudAllowed: boolean
-      relPath: string | null
-      rootPath: string | null
-      width: number | null
-      height: number | null
-      byteSize: number
-    }
-  | undefined
-> {
+// 一张图看图要用的信息：代表文件的位置、名字、元信息、分级状态、本地视觉特征
+export type LookInfo = {
+  id: number
+  contentHash: string
+  displayName: string | null
+  exif: unknown
+  visualFeatures: typeof image.$inferSelect.visualFeatures
+  isR18: boolean
+  // 上云闸门放行：本地模型判过且不是明显 R-18，或你手动关过 R-18
+  cloudAllowed: boolean
+  relPath: string | null
+  rootPath: string | null
+  width: number | null
+  height: number | null
+  byteSize: number
+}
+
+export async function findLookInfo(imageId: number, categoryOnly = false): Promise<LookInfo | undefined> {
   const { pg } = getDatabase()
   const res = await pg.query<{
     id: number
     content_hash: string
     display_name: string | null
     exif: unknown
+    visual_features: typeof image.$inferSelect.visualFeatures
     is_r18: boolean
     cloud_allowed: boolean
     rel_path: string | null
@@ -465,7 +617,7 @@ export async function findLookInfo(imageId: number, categoryOnly = false): Promi
     height: number | null
     byte_size: number
   }>(
-    `SELECT i.id, i.content_hash, i.display_name, i.exif, i.is_r18, (${cloudAllowed}) AS cloud_allowed, i.width, i.height, i.byte_size, f.rel_path, r.path AS root_path
+    `SELECT i.id, i.content_hash, i.display_name, i.exif, i.visual_features, i.is_r18, (${cloudAllowed}) AS cloud_allowed, i.width, i.height, i.byte_size, f.rel_path, r.path AS root_path
      FROM image i
      LEFT JOIN LATERAL (SELECT p.rel_path, p.root_id FROM image_file p JOIN library_root loc ON loc.id = p.root_id
        WHERE p.image_id = i.id AND p.delete_state = 0 AND p.status = 'NORMAL' AND loc.delete_state = 0
@@ -484,6 +636,7 @@ export async function findLookInfo(imageId: number, categoryOnly = false): Promi
     contentHash: r.content_hash,
     displayName: r.display_name,
     exif: r.exif,
+    visualFeatures: r.visual_features ?? null,
     isR18: r.is_r18,
     cloudAllowed: r.cloud_allowed === true,
     relPath: r.rel_path,
@@ -491,5 +644,66 @@ export async function findLookInfo(imageId: number, categoryOnly = false): Promi
     width: r.width,
     height: r.height,
     byteSize: Number(r.byte_size)
+  }
+}
+
+export interface ExistingLookContext {
+  displayName: string | null
+  source: string | null
+  characters: string[]
+  works: string[]
+  tags: string[]
+  categoryDir: string | null
+}
+
+function parentDirOf(relPath: string | null | undefined): string | null {
+  if (!relPath) return null
+  const parts = relPath.split(/[/\\]/).map((s) => s.trim()).filter(Boolean)
+  if (parts.length <= 1) return null
+  parts.pop()
+  return parts.join('/') || null
+}
+
+// 重新整理重看时读取已有整理信息（仅限未删除的非 R-18 图）
+export async function findExistingLookContext(imageId: number): Promise<ExistingLookContext | null> {
+  const { pg } = getDatabase()
+  const imgRes = await pg.query<{ display_name: string | null; source: string | null; category_rel_path: string | null }>(
+    `SELECT i.display_name, i.source, cf.rel_path AS category_rel_path
+       FROM image i
+       LEFT JOIN LATERAL (
+         SELECT p.rel_path
+           FROM image_file p
+           JOIN library_root loc ON loc.id = p.root_id
+          WHERE p.image_id = i.id AND p.delete_state = 0 AND p.status = 'NORMAL' AND loc.delete_state = 0 AND loc.kind = 'CATEGORY'
+          ORDER BY p.id LIMIT 1
+       ) cf ON true
+      WHERE i.id = $1 AND i.delete_state = 0 AND i.is_r18 = false`,
+    [imageId]
+  )
+  const row = imgRes.rows[0]
+  if (!row) return null
+  const tagRes = await pg.query<{ kind: string; name: string }>(
+    `SELECT CASE c.name WHEN '角色' THEN 'who' WHEN '作品' THEN 'work' ELSE 'tag' END AS kind, t.name
+       FROM image_tag it
+       JOIN tag t ON t.id = it.tag_id AND t.delete_state = 0
+       LEFT JOIN tag_category c ON c.id = t.category_id AND c.delete_state = 0
+      WHERE it.image_id = $1 AND it.delete_state = 0 AND it.status = 'ACCEPTED'
+      ORDER BY it.id`,
+    [imageId]
+  )
+  const characters: string[] = []
+  const works: string[] = []
+  const tags: string[] = []
+  for (const r of tagRes.rows) {
+    const list = r.kind === 'who' ? characters : r.kind === 'work' ? works : tags
+    if (r.name && !list.includes(r.name)) list.push(r.name)
+  }
+  return {
+    displayName: row.display_name ?? null,
+    source: row.source ?? null,
+    characters,
+    works,
+    tags,
+    categoryDir: parentDirOf(row.category_rel_path)
   }
 }

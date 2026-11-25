@@ -30,8 +30,8 @@ export interface PrefixParts {
   cache: boolean
 }
 
-// 一个请求最多 4 个缓存标记，这里最多用 2 个
-const MAX_MARKS = 2
+// 一个请求最多 4 个缓存标记；基础前缀用 2 个，其余留给多步工具循环推进断点
+const MAX_MARKS = 4
 
 // 键名按字典序排好再序列化，同样的数据永远得到同样的文本，前缀才不会因为键序抖动而失效
 export function stableStringify(value: unknown): string {
@@ -53,8 +53,11 @@ function sortKeys(value: unknown): unknown {
   return value
 }
 
-// 给一条消息的最后一段内容打上缓存标记；字符串内容转成单段文字
+// 给一条消息的最后一段内容打上缓存标记；字符串内容转成单段文字（tool 消息保持纯文本）
 function withMark(message: PromptMessage): PromptMessage {
+  if (message.role === 'tool') {
+    return message
+  }
   const parts: ContentPart[] = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : [...message.content]
   if (parts.length === 0) {
     return message
@@ -98,4 +101,19 @@ export function assertCacheMarks(messages: PromptMessage[]): void {
   if (n > MAX_MARKS) {
     throw new Error(`缓存标记 ${n} 个，超过上限 ${MAX_MARKS}`)
   }
+}
+
+// 多步工具循环时，在还有可用断点额度的前提下推进缓存断点（仅标定未标记的 user 消息，tool 消息保持纯文本以对齐百炼显式缓存规范）
+export function markStepCache(messages: PromptMessage[]): PromptMessage[] {
+  if (countCacheMarks(messages) >= MAX_MARKS) {
+    return messages
+  }
+  const hasMark = (m: PromptMessage): boolean => Array.isArray(m.content) && m.content.some((p) => p.cache_control)
+  const userIdx = messages.findLastIndex((m) => m.role === 'user' && !hasMark(m))
+  if (userIdx >= 0) {
+    const next = [...messages]
+    next[userIdx] = withMark(messages[userIdx])
+    return next
+  }
+  return messages
 }

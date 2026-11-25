@@ -4,7 +4,13 @@
 import { createReadStream } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LookStateVO } from '@shared/api'
+import {
+  LOOK_KEY_HINT,
+  SUGGESTION_REFRESH_DEEP_AT,
+  SUGGESTION_REFRESH_MAX,
+  type LookStateVO,
+  type SuggestionRefreshStatusVO
+} from '@shared/api'
 import { BAILIAN_CONFIG, ORGANIZE_COST, readCloudCredentials } from '../../config/cloudConfig'
 import { BizError } from '../../common/bizError'
 import { getLogger } from '../../common/logger'
@@ -16,11 +22,15 @@ import {
   attachLookBatch,
   cancelOpenLookJobs,
   completeLookJob,
+  countSuggestionRefreshes,
   enqueueNewLookJobs,
+  enqueueSuggestionRefresh,
   failLookBatch,
+  findExistingLookContext,
   findLookBriefs,
   findLookInfo,
   findOpenLookJobs,
+  findPendingIdentifyAttempt,
   insertLookJobs,
   lookBatchFileId,
   LOOK_BACKLOG_PRIORITY,
@@ -38,8 +48,9 @@ import {
   type AiJobEntity
 } from '../../repositories/aiResultRepository'
 import { findTagNamesOf, findVocabulary } from '../../repositories/aiSearchRepository'
+import { getVisualHintsForLook } from '../rating/ratingService'
 import { getBailianClient, recordBatchUsage, searchCall } from './bailianClient'
-import { localClues, type ClueExif, type LocalClues } from './localClues'
+import { localClues, type LocalClues } from './localClues'
 import { LOOK_RULES, lookTail } from './lookPrompt'
 import { prepareImage } from './imagePrep'
 import { profileOfConversation } from './profileService'
@@ -49,9 +60,10 @@ import { normalizeFields, pendingStatus, type SuggestionFields } from './suggest
 
 const log = getLogger('look')
 
-// 实时看图的并发数、单张超时
-const CONCURRENCY = 2
+// 实时看图的并发数、单张超时与自适应深度思考预算
+const CONCURRENCY = 3
 const TIMEOUT_MS = 120_000
+const THINKING_BUDGET = 1024
 // 队列里超过这么多张时，超出的部分走批量推理
 const BATCH_OVER = ORGANIZE_COST.realtimeMax
 const LOOK_PREFIX_IDLE_MS = 5 * 60_000
@@ -63,8 +75,9 @@ const BATCH_RETRY_MS = 15_000
 const BATCH_READ_TIMEOUT_MS = 20_000
 const BATCH_CANCEL_TIMEOUT_MS = 10_000
 const BATCH_CONFIRM_WINDOW_MS = 5 * 60_000
-// 发给模型的图：长边缩到 1024
-const LONG_EDGE = 1024
+// 发给模型的图：实时长边缩到 1280，批量缩到 1024 控制文件体积
+const LONG_EDGE = 1280
+const BATCH_LONG_EDGE = 1024
 // 记在设置里的“从什么时候起导入的图自动看”（第一次启用看图时写入，之前的老图不自动排队，免得一次花掉很多钱）
 const SINCE_KEY = 'ai.lookSince'
 // 状态里最多列多少行
@@ -90,6 +103,7 @@ let config: LookConfig | null = null
 let since: Date | null = null
 let active = 0
 let stopping = false
+let suspended = false
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 let polling = false
 let batchRegistration: Promise<void> | null = null
@@ -155,9 +169,12 @@ export async function getLookState(): Promise<LookStateVO> {
   }
   const canCancel = jobs.some((j) => (j.status === 'QUEUED' || j.status === 'FAILED') && !j.remoteId && !runningIds.has(j.id) && !packingIds.has(j.id))
   // 队列预览只取前几行，底栏状态要包含后面的任务。
+  const activeJobs = jobs.filter((j) => j.status === 'QUEUED' || j.status === 'RUNNING')
+  const activeImageIds = [...new Set(activeJobs.map((j) => j.imageId).filter((id): id is number => id !== null))]
+  const reorganizing = activeJobs.some((j) => (j.payload as { reorganize?: boolean } | null)?.reorganize === true)
   const working = jobs.some(j => j.status !== 'FAILED' && (runningIds.has(j.id) || packingIds.has(j.id) || j.remoteId || lookBatchFileId(j)))
   const activity = working ? 'working' : jobs.some(j => j.status !== 'FAILED') ? 'queued' : 'idle'
-  return { count: jobs.length, activity, rows, canCancel, needsApiKey: !cloudReady() }
+  return { count: jobs.length, activity, rows, canCancel, needsApiKey: !cloudReady(), reorganizing, activeImageIds }
 }
 
 // 密钥恢复后继续处理原队列，包括已经提交、等待查询结果的批次。
@@ -203,9 +220,12 @@ export async function enqueueNewImages(): Promise<void> {
   scheduleLook()
 }
 
-// 把图缩到长边 1024、去掉元信息，转成 data URL；原图读不了（RAW、目录离线）时用缩略图
-function imageDataUrl(info: NonNullable<Awaited<ReturnType<typeof findLookInfo>>>): Promise<string | null> {
-  return prepareImage(info, config!.thumbsDir, LONG_EDGE)
+// 把图缩到指定长边、去掉元信息，转成 data URL；原图读不了（RAW、目录离线）时用缩略图
+function imageDataUrl(
+  info: NonNullable<Awaited<ReturnType<typeof findLookInfo>>>,
+  longEdge = LONG_EDGE
+): Promise<string | null> {
+  return prepareImage(info, config!.thumbsDir, longEdge)
 }
 
 function realtimeLookInstructions(): Promise<string> {
@@ -233,16 +253,32 @@ async function loadCanonicalTags(): Promise<Map<string, string>> {
 }
 
 // 存下看图结果：整理成建议、描述直接补上（不覆盖已有的）
-async function saveLookResult(jobId: number, imageId: number, content: unknown, clues: LocalClues, sources: string[] | null, model: string, usage: unknown, knownTags?: Map<string, string>): Promise<boolean> {
+async function saveLookResult(
+  jobId: number,
+  imageId: number,
+  content: unknown,
+  clues: LocalClues,
+  sources: string[] | null,
+  model: string,
+  usage: unknown,
+  knownTags?: Map<string, string>,
+  precomputed?: { existing?: string[]; fields?: SuggestionFields },
+  supersedePendingIdentify = false
+): Promise<boolean> {
   if (stopping) return false
-  const raw = typeof content === 'string' ? parseJsonBlock(content) : null
-  if (!raw) {
-    await failLookBatch([jobId], '看图结果格式异常')
-    return false
+  let fields: SuggestionFields
+  if (precomputed?.fields) {
+    fields = { ...precomputed.fields }
+  } else {
+    const raw = typeof content === 'string' ? parseJsonBlock(content) : null
+    if (!raw) {
+      await failLookBatch([jobId], '看图结果格式异常')
+      return false
+    }
+    const canonical = knownTags ?? await loadCanonicalTags()
+    const existing = precomputed?.existing ?? (await findTagNamesOf([imageId])).get(imageId) ?? []
+    fields = normalizeFields(raw, { canonical, existing })
   }
-  const canonical = knownTags ?? await loadCanonicalTags()
-  const existing = (await findTagNamesOf([imageId])).get(imageId) ?? []
-  const fields: SuggestionFields = normalizeFields(raw, { canonical, existing })
   if (stopping) return false
   // 出处：文件名能确定的直接用；否则只要搜索工具返回过的链接（批量里没有搜索，只用文件名的）
   if (clues.source) {
@@ -253,12 +289,33 @@ async function saveLookResult(jobId: number, imageId: number, content: unknown, 
   if (!fields.character && clues.character) {
     fields.character = clues.character
   }
-  return completeLookJob(jobId, { imageId, kind: 'IDENTIFY', origin: 'NONO', model, result: fields, fieldStatus: pendingStatus(fields), usage: usage ?? null }, fields.description)
+  return completeLookJob(
+    jobId,
+    { imageId, kind: 'IDENTIFY', origin: 'NONO', model, result: fields, fieldStatus: pendingStatus(fields), usage: usage ?? null },
+    fields.description,
+    supersedePendingIdentify
+  )
+}
+
+type VisualHints = NonNullable<Parameters<typeof localClues>[2]>['visualHints']
+
+export function shouldEscalateThinking(
+  raw: Record<string, unknown>,
+  fields: SuggestionFields,
+  clues: LocalClues,
+  visualHints: VisualHints
+): boolean {
+  if (clues.photo) return false
+  return raw.needs_thinking === true || (!fields.character && (visualHints?.characters?.length ?? 0) > 0)
 }
 
 // 一张图的线索
-function cluesOf(info: NonNullable<Awaited<ReturnType<typeof findLookInfo>>>): LocalClues {
-  return localClues(info.relPath?.split('\\').pop() ?? '', (info.exif as ClueExif | null) ?? null)
+function cluesOf(
+  info: NonNullable<Awaited<ReturnType<typeof findLookInfo>>>,
+  visualHints: VisualHints = info.visualFeatures ?? null
+): LocalClues {
+  const fileName = info.relPath?.split(/[/\\]/).pop() ?? ''
+  return localClues(fileName, info.exif, { relPath: info.relPath, visualHints })
 }
 
 // 实时看一张
@@ -274,7 +331,16 @@ async function lookOne(job: AiJobEntity): Promise<void> {
     await updateJob(job.id, { status: 'FAILED', error: '读不到原图', finishedAt: new Date() })
     return
   }
-  const clues = cluesOf(info)
+  const visualHints = Array.isArray(info.visualFeatures?.characters)
+    ? info.visualFeatures
+    : await getVisualHintsForLook(info.id)
+  const clues = cluesOf(info, visualHints)
+  const payload = (job.payload ?? null) as { reorganize?: boolean; refreshSuggestion?: boolean; forceThinking?: boolean } | null
+  const isReorganize = payload?.reorganize === true
+  const isRefreshSuggestion = payload?.refreshSuggestion === true
+  const forceThinking = isRefreshSuggestion && payload?.forceThinking === true
+  const existingContext = isReorganize ? await findExistingLookContext(info.id) : null
+  const refreshAttempt = isRefreshSuggestion ? await findPendingIdentifyAttempt(info.id) : null
   const instructions = await realtimeLookInstructions()
   if (!(await allowedLookImages([info.id])).has(info.id)) {
     await updateJob(job.id, { status: 'CANCELLED', finishedAt: new Date() })
@@ -282,19 +348,80 @@ async function lookOne(job: AiJobEntity): Promise<void> {
   }
   if (stopping) return
   try {
-    const res = await searchCall({
+    const res1 = await searchCall({
       kind: 'look',
       model: BAILIAN_CONFIG.chatModel,
       imageId: info.id,
       instructions,
-      text: lookTail(clues),
+      text: lookTail(clues, { existingContext, refreshAttempt }),
       imageDataUrl: url,
-      search: !clues.photo && !clues.source,
+      search: !clues.photo,
+      enableThinking: forceThinking,
+      ...(forceThinking ? { thinkingBudget: 2048 } : {}),
       timeoutMs: TIMEOUT_MS,
       signal: realtimeAbort.signal
     })
     if (stopping) return
-    if (await saveLookResult(job.id, info.id, res.text, clues, res.sources.map((s) => s.url), BAILIAN_CONFIG.chatModel, res.usage)) {
+    let finalText = res1.text
+    let finalSources = res1.sources.map((s) => s.url)
+    let finalUsage = res1.usage
+    let canonical: Map<string, string> | undefined
+    let existing: string[] | undefined
+    let finalFields: SuggestionFields | undefined
+
+    const raw1 = parseJsonBlock(res1.text)
+    if (raw1) {
+      const [loadedCanonical, existingMap] = await Promise.all([loadCanonicalTags(), findTagNamesOf([info.id])])
+      canonical = loadedCanonical
+      existing = existingMap.get(info.id) ?? []
+      const preliminaryFields = normalizeFields(raw1, { canonical, existing })
+      finalFields = preliminaryFields
+      if (!forceThinking && shouldEscalateThinking(raw1, preliminaryFields, clues, visualHints) && !stopping) {
+        try {
+          const res2 = await searchCall({
+            kind: 'look',
+            model: BAILIAN_CONFIG.chatModel,
+            imageId: info.id,
+            instructions,
+            text: lookTail(clues, { existingContext, refreshAttempt, thinkingRetry: true }),
+            imageDataUrl: url,
+            search: true,
+            enableThinking: true,
+            thinkingBudget: THINKING_BUDGET,
+            timeoutMs: TIMEOUT_MS,
+            signal: realtimeAbort.signal
+          })
+          if (stopping) return
+          const raw2 = parseJsonBlock(res2.text)
+          if (raw2) {
+            finalText = res2.text
+            finalSources = [...new Set([...finalSources, ...res2.sources.map((s) => s.url)])]
+            finalUsage = res2.usage
+            finalFields = normalizeFields(raw2, { canonical, existing })
+          } else {
+            log.warn(`看图二次深度核查结果格式异常，回退初次结果（图片 ${info.id}）`)
+          }
+        } catch (err) {
+          if (stopping) return
+          log.warn(`看图二次深度核查失败，回退初次结果（图片 ${info.id}）`, err)
+        }
+      }
+    }
+
+    if (
+      await saveLookResult(
+        job.id,
+        info.id,
+        finalText,
+        clues,
+        finalSources,
+        BAILIAN_CONFIG.chatModel,
+        finalUsage,
+        canonical,
+        canonical ? { existing, fields: finalFields } : undefined,
+        isRefreshSuggestion
+      )
+    ) {
       config?.onSuggested()
     }
   } catch (err) {
@@ -331,7 +458,7 @@ function lookError(err: unknown): { message: string; inputImageRejected?: true }
 
 // 开始干活：两个并发逐张实时看（马上就有结果），同时把超出 50 张的部分打成批量
 export function scheduleLook(): void {
-  if (!config || stopping || !cloudReady()) {
+  if (!config || stopping || suspended || !cloudReady()) {
     return
   }
   void fillRealtime().catch((err: unknown) => log.error('看图队列出错', err))
@@ -363,12 +490,13 @@ async function fillRealtime(): Promise<void> {
 
 // 排着的超出 50 张的部分、攒够的补图，打成批量交上去
 async function submitQueued(): Promise<void> {
-  if (!config?.canRun()) {
+  if (suspended || !config?.canRun()) {
     return
   }
   const queued = (await findOpenLookJobs()).filter((j) => j.status === 'QUEUED' && !j.remoteId && !runningIds.has(j.id) && !packingIds.has(j.id))
-  const normal = queued.filter((j) => j.priority >= 0)
-  const batch = [...queued.filter((j) => j.priority === LOOK_BATCH_PRIORITY), ...normal.slice(BATCH_OVER).filter((j) => j.priority === 0)]
+  const isRefreshJob = (j: AiJobEntity): boolean => (j.payload as { refreshSuggestion?: boolean } | null)?.refreshSuggestion === true
+  const normal = queued.filter((j) => j.priority >= 0 && !isRefreshJob(j))
+  const batch = [...queued.filter((j) => j.priority === LOOK_BATCH_PRIORITY && !isRefreshJob(j)), ...normal.slice(BATCH_OVER).filter((j) => j.priority === 0)]
   if (batch.length > 0) {
     await submitBatches(batch)
   }
@@ -382,14 +510,14 @@ async function submitQueued(): Promise<void> {
 
 // 取下一张实时看；没有可做的返回 false
 async function pumpOne(): Promise<boolean> {
-  if (stopping || !config!.canRun()) {
+  if (stopping || suspended || !config!.canRun()) {
     return false
   }
   // 补图（优先级为负）只走批量，不在这里实时看；正在打包交批量的也不碰
   const pick = (j: AiJobEntity): boolean => j.status === 'QUEUED' && !j.remoteId && !runningIds.has(j.id) && !packingIds.has(j.id) && j.priority >= 0
   const next = (await findOpenLookJobs()).find(pick)
   // 查库期间别的地方可能已经拿走了它或占满了空位
-  if (stopping || !next || !pick(next) || active >= CONCURRENCY) {
+  if (stopping || suspended || !next || !pick(next) || active >= CONCURRENCY) {
     return false
   }
   active++
@@ -455,6 +583,51 @@ export async function cancelAllLooks(): Promise<number> {
   return n
 }
 
+export async function getSuggestionRefreshStatus(imageId: number): Promise<SuggestionRefreshStatusVO> {
+  if (!Number.isInteger(imageId) || imageId <= 0) {
+    throw new BizError('BAD_REQUEST', 'id 不对')
+  }
+  const [refreshCount, open] = await Promise.all([countSuggestionRefreshes(imageId), findOpenLookJobs()])
+  const active = open.some((j) => j.imageId === imageId && (j.status === 'QUEUED' || j.status === 'RUNNING'))
+  return { refreshCount, maxRefreshes: SUGGESTION_REFRESH_MAX, active }
+}
+
+export async function refreshSuggestion(imageId: number): Promise<SuggestionRefreshStatusVO> {
+  if (!Number.isInteger(imageId) || imageId <= 0) {
+    throw new BizError('BAD_REQUEST', 'id 不对')
+  }
+  if (!cloudReady()) {
+    throw new BizError('DEPENDENCY_FAILED', LOOK_KEY_HINT)
+  }
+  const info = await findLookInfo(imageId)
+  if (!info) {
+    throw new BizError('NOT_FOUND', '这张图已经不在图库里了')
+  }
+  if (info.isR18) {
+    throw new BizError('CONFLICT', 'R-18 图不发给云端')
+  }
+  if (!info.cloudAllowed) {
+    throw new BizError('CONFLICT', '本地分级还没判完这张，判完再看')
+  }
+  const open = await findOpenLookJobs()
+  if (open.some((j) => j.imageId === imageId && (j.status === 'QUEUED' || j.status === 'RUNNING'))) {
+    throw new BizError('CONFLICT', '这张图正在队列中，请稍候')
+  }
+  const used = await countSuggestionRefreshes(imageId)
+  if (used >= SUGGESTION_REFRESH_MAX) {
+    throw new BizError('CONFLICT', `每张图最多重新识别 ${SUGGESTION_REFRESH_MAX} 次`)
+  }
+  const refreshRound = used + 1
+  const forceThinking = refreshRound >= SUGGESTION_REFRESH_DEEP_AT
+  const enqueued = await enqueueSuggestionRefresh(imageId, refreshRound, forceThinking)
+  if (!enqueued) {
+    throw new BizError('CONFLICT', '这张图正在队列中，请稍候')
+  }
+  await pushState()
+  scheduleLook()
+  return getSuggestionRefreshStatus(imageId)
+}
+
 // ===== 批量推理 =====
 
 // 一张图的批量请求（Chat Completions，带图，不联网）
@@ -464,17 +637,19 @@ async function batchLine(job: AiJobEntity, instructions: string): Promise<string
     await updateJob(job.id, { status: 'CANCELLED', finishedAt: new Date() })
     return null
   }
-  const url = await imageDataUrl(info)
+  const url = await imageDataUrl(info, BATCH_LONG_EDGE)
   if (!url) {
     await updateJob(job.id, { status: 'FAILED', error: '读不到原图', finishedAt: new Date() })
     return null
   }
+  const isReorganize = (job.payload as { reorganize?: boolean } | null)?.reorganize === true
+  const existingContext = isReorganize ? await findExistingLookContext(info.id) : null
   const body = {
     model: BAILIAN_CONFIG.chatModel,
     enable_thinking: false,
     messages: [
       { role: 'system', content: instructions },
-      { role: 'user', content: [{ type: 'text', text: lookTail(cluesOf(info)) }, { type: 'image_url', image_url: { url } }] }
+      { role: 'user', content: [{ type: 'text', text: lookTail(cluesOf(info, info.visualFeatures ?? null), { existingContext }) }, { type: 'image_url', image_url: { url } }] }
     ]
   }
   return JSON.stringify({ custom_id: String(job.id), method: 'POST', url: '/v1/chat/completions', body })
@@ -585,9 +760,27 @@ export async function changeLookBatchKey<T>(save: () => Promise<T>): Promise<T> 
   }
 }
 
+// 系统休眠时暂停轮询与新任务调度，不破坏进行中的状态
+export function pauseLookForSuspend(): void {
+  suspended = true
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+// 系统唤醒后恢复看图队列与批量轮询
+export function resumeLookAfterSuspend(): void {
+  suspended = false
+  scheduleLook()
+  if (config && !stopping && cloudReady()) {
+    schedulePoll(BATCH_RETRY_MS)
+  }
+}
+
 // 过一会儿查一次批量任务
 function schedulePoll(ms: number): void {
-  if (pollTimer || stopping) {
+  if (pollTimer || stopping || suspended) {
     return
   }
   pollTimer = setTimeout(() => {
@@ -598,7 +791,7 @@ function schedulePoll(ms: number): void {
 
 // 一个批次查询失败时继续查其余批次，下一轮再试未取回的结果。
 async function pollBatches(): Promise<void> {
-  if (stopping || !cloudReady()) {
+  if (stopping || suspended || !cloudReady()) {
     return
   }
   if (polling) {

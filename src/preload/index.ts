@@ -5,6 +5,9 @@ import {
   type OrganizeEstimateVO,
   type OrganizeFolderVO,
   type OrganizeStateVO,
+  type ReorganizeEstimateVO,
+  type ReorganizeRelookResultVO,
+  type ReorganizeResetResultVO,
   type RatingProgressVO,
   type SuggestionBatchVO,
   type AddTagDTO,
@@ -45,8 +48,10 @@ import {
   type AiConversationVO,
   type AiMessageVO,
   type AiStatusVO,
+  type AiStreamEvent,
   type AiSuggestionVO,
-  type LookStateVO
+  type LookStateVO,
+  type SuggestionRefreshStatusVO
 } from '@shared/api'
 import type { AiCredentialPatch, AiCredentialStatus } from '@shared/settings'
 
@@ -152,6 +157,10 @@ const api = {
     retry: (jobId: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.lookRetry, jobId),
     now: (imageId: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.lookNow, imageId),
     cancelAll: (): Promise<ApiResponse<number>> => ipcRenderer.invoke(IpcChannel.lookCancelAll),
+    refreshSuggestion: (imageId: number): Promise<ApiResponse<SuggestionRefreshStatusVO>> =>
+      ipcRenderer.invoke(IpcChannel.lookRefreshSuggestion, imageId),
+    refreshStatus: (imageId: number): Promise<ApiResponse<SuggestionRefreshStatusVO>> =>
+      ipcRenderer.invoke(IpcChannel.lookRefreshStatus, imageId),
     // 订阅看图队列的变化，返回取消订阅的函数
     onState: (listener: (state: LookStateVO) => void): (() => void) => {
       const handler = (_event: IpcRendererEvent, state: LookStateVO): void => listener(state)
@@ -167,9 +176,10 @@ const api = {
   },
   suggestion: {
     list: (imageId: number): Promise<ApiResponse<AiSuggestionVO[]>> => ipcRenderer.invoke(IpcChannel.suggestionList, imageId),
-    decide: (imageId: number, key: string, accept: boolean): Promise<ApiResponse<AiSuggestionVO[]>> =>
-      ipcRenderer.invoke(IpcChannel.suggestionDecide, imageId, key, accept),
-    acceptAll: (imageId: number): Promise<ApiResponse<AiSuggestionVO[]>> => ipcRenderer.invoke(IpcChannel.suggestionAcceptAll, imageId),
+    decide: (imageId: number, key: string, accept: boolean, value?: string): Promise<ApiResponse<AiSuggestionVO[]>> =>
+      ipcRenderer.invoke(IpcChannel.suggestionDecide, imageId, key, accept, value),
+    acceptAll: (imageId: number, overrides?: Record<string, string>): Promise<ApiResponse<AiSuggestionVO[]>> =>
+      ipcRenderer.invoke(IpcChannel.suggestionAcceptAll, imageId, overrides),
     assistPrompt: (imageId: number): Promise<ApiResponse<string>> => ipcRenderer.invoke(IpcChannel.assistPrompt, imageId),
     assistImport: (imageId: number, raw: unknown): Promise<ApiResponse<number>> => ipcRenderer.invoke(IpcChannel.assistImport, imageId, raw),
     decideMany: (imageIds: number[], accept: boolean): Promise<ApiResponse<SuggestionBatchVO>> =>
@@ -188,6 +198,12 @@ const api = {
       ipcRenderer.on(IpcEvent.organizeState, handler)
       return () => ipcRenderer.removeListener(IpcEvent.organizeState, handler)
     }
+  },
+  reorganize: {
+    estimate: (): Promise<ApiResponse<ReorganizeEstimateVO>> => ipcRenderer.invoke(IpcChannel.reorganizeEstimate),
+    dismissEstimate: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.reorganizeDismissEstimate),
+    resetToSource: (): Promise<ApiResponse<ReorganizeResetResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeResetToSource),
+    relook: (): Promise<ApiResponse<ReorganizeRelookResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeRelook)
   },
   rating: {
     progress: (): Promise<ApiResponse<RatingProgressVO>> => ipcRenderer.invoke(IpcChannel.ratingProgress),
@@ -227,6 +243,11 @@ const api = {
       const listener = (_event: Electron.IpcRendererEvent, id: number, active: boolean) => callback(id, active)
       ipcRenderer.on(IpcEvent.aiCompaction, listener)
       return () => ipcRenderer.removeListener(IpcEvent.aiCompaction, listener)
+    },
+    onStream: (listener: (event: AiStreamEvent) => void): (() => void) => {
+      const handler = (_event: IpcRendererEvent, data: AiStreamEvent): void => listener(data)
+      ipcRenderer.on(IpcEvent.aiStream, handler)
+      return () => ipcRenderer.removeListener(IpcEvent.aiStream, handler)
     },
     answer: (conversationId: number): Promise<ApiResponse<AiMessageVO>> => ipcRenderer.invoke(IpcChannel.aiAnswer, conversationId),
     rename: (id: number, title: string): Promise<ApiResponse<AiConversationVO>> => ipcRenderer.invoke(IpcChannel.aiRename, id, title),
