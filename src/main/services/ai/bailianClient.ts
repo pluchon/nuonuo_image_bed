@@ -50,6 +50,11 @@ export interface ChatCallInput extends CallMeta {
   requiredTool?: string
   timeoutMs?: number
   maxTokens?: number
+  temperature?: number
+  presencePenalty?: number
+  parallelToolCalls?: boolean
+  enableThinking?: boolean
+  thinkingBudget?: number
   onDelta?: (delta: string) => void
 }
 
@@ -59,6 +64,7 @@ export interface ChatCallResult {
   finishReason: string | null
   usage: NormalizedUsage
   cacheUsage?: AiReplyCacheUsage
+  reasoningContent?: string
 }
 
 // 带联网搜索的调用结果：sources 只来自搜索工具
@@ -122,19 +128,35 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.name : 'Error'
 }
 
-// Chat Completions 调用：关闭思考，固定工具集，调用后记账
+function readReasoningContent(message: unknown): string | undefined {
+  const rc = (message as { reasoning_content?: unknown } | null | undefined)?.reasoning_content
+  return typeof rc === 'string' && rc.length > 0 ? rc : undefined
+}
+
+// Chat Completions 调用：按需配置思考与采样参数，固定工具集，调用后记账
 export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
   assertCacheMarks(input.messages)
   const t0 = Date.now()
   try {
+    const defaultChatSampling = input.kind === 'chat' && !input.requiredTool && !input.enableThinking
+    const temperature = input.temperature ?? (defaultChatSampling ? 0.78 : undefined)
+    const presencePenalty = input.presencePenalty ?? (defaultChatSampling ? 0.25 : undefined)
     const body = {
       model: input.model,
       messages: input.messages,
-      ...(input.tools && input.tools.length > 0 ? { tools: input.tools } : {}),
+      ...(input.tools && input.tools.length > 0
+        ? {
+            tools: input.tools,
+            parallel_tool_calls: input.parallelToolCalls ?? true
+          }
+        : {}),
       ...(input.requiredTool ? { tool_choice: { type: 'function', function: { name: input.requiredTool } } } : {}),
       ...(input.maxTokens !== undefined ? { max_tokens: input.maxTokens } : {}),
-      // 百炼扩展参数放在顶层；思考会让输出 token 翻好几倍，诺诺的任务用不到
-      enable_thinking: false
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(presencePenalty !== undefined ? { presence_penalty: presencePenalty } : {}),
+      // 百炼扩展参数放在顶层
+      enable_thinking: input.enableThinking === true,
+      ...(input.enableThinking && input.thinkingBudget ? { thinking_budget: input.thinkingBudget } : {})
     }
     const timeout = input.timeoutMs ?? BAILIAN_CONFIG.chatTimeoutMs
     if (input.onDelta) {
@@ -156,15 +178,26 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
         if (typeof choice.message.content === 'string' && choice.message.content.length > 0) {
           input.onDelta(choice.message.content)
         }
-        return { message: choice.message, finishReason: choice.finish_reason, usage, cacheUsage: reportedChatCache(res.usage) }
+        const reasoningContent = readReasoningContent(choice.message)
+        return {
+          message: choice.message,
+          finishReason: choice.finish_reason,
+          usage,
+          cacheUsage: reportedChatCache(res.usage),
+          ...(reasoningContent ? { reasoningContent } : {})
+        }
       }
       let text = ''
+      let reasoningContent = ''
       let finishReason: string | null = null
       let rawUsage: unknown
       const toolCallMap = new Map<number, OpenAI.Chat.Completions.ChatCompletionMessageFunctionToolCall>()
       for await (const chunk of stream) {
         const choice = chunk.choices?.[0]
-        const delta = choice?.delta
+        const delta = choice?.delta as (OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta & { reasoning_content?: string }) | undefined
+        if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0) {
+          reasoningContent += delta.reasoning_content
+        }
         if (typeof delta?.content === 'string' && delta.content.length > 0) {
           text += delta.content
           input.onDelta(delta.content)
@@ -195,7 +228,13 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
       }
       const usage = normalizeChatUsage(rawUsage)
       await record(input, usage, Date.now() - t0)
-      return { message, finishReason, usage, cacheUsage: reportedChatCache(rawUsage) }
+      return {
+        message,
+        finishReason,
+        usage,
+        cacheUsage: reportedChatCache(rawUsage),
+        ...(reasoningContent ? { reasoningContent } : {})
+      }
     }
     const res = await getBailianClient().chat.completions.create(body as never, {
       timeout,
@@ -204,7 +243,14 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
     const usage = normalizeChatUsage(res.usage)
     await record(input, usage, Date.now() - t0)
     const choice = res.choices[0]
-    return { message: choice.message, finishReason: choice.finish_reason, usage, cacheUsage: reportedChatCache(res.usage) }
+    const reasoningContent = readReasoningContent(choice.message)
+    return {
+      message: choice.message,
+      finishReason: choice.finish_reason,
+      usage,
+      cacheUsage: reportedChatCache(res.usage),
+      ...(reasoningContent ? { reasoningContent } : {})
+    }
   } catch (err) {
     await record(input, EMPTY_USAGE, Date.now() - t0, errorText(err))
     throw err
@@ -220,6 +266,33 @@ export async function recordBatchUsage(meta: CallMeta, usage: unknown): Promise<
     log.error('记录云端用量失败', err)
   }
   return u
+}
+
+// Responses：流式 SSE 保活（防止联网搜索长耗时被网关/套接字断开）并返回最终结果；若响应为非流式 JSON（如测试模拟），直接解析
+interface RawResponsePayload {
+  output?: unknown[]
+  output_text?: string
+  usage?: unknown
+  tool_usage?: unknown
+  error?: { message?: string; code?: string } | null
+}
+
+function extractResponseText(payload: RawResponsePayload | undefined): string {
+  if (!payload) return ''
+  if (typeof payload.output_text === 'string' && payload.output_text.length > 0) {
+    return payload.output_text
+  }
+  if (!Array.isArray(payload.output)) return ''
+  let text = ''
+  for (const item of payload.output as Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>) {
+    if (item?.type !== 'message' || !Array.isArray(item.content)) continue
+    for (const part of item.content) {
+      if (part?.type === 'output_text' && typeof part.text === 'string') {
+        text += part.text
+      }
+    }
+  }
+  return text
 }
 
 // Responses 调用（看图）：图片放在最后；search 为真时带联网搜索，来源只取搜索工具返回的链接
@@ -241,20 +314,49 @@ export async function searchCall(
     if (meta.imageDataUrl) {
       content.push({ type: 'input_image', image_url: meta.imageDataUrl })
     }
-    const res = (await getBailianClient().responses.create(
-      {
-        model: meta.model,
-        instructions: meta.instructions,
-        input: [{ role: 'user', content }],
-        ...(meta.search === false ? {} : { tools: [{ type: 'web_search' }] }),
-        enable_thinking: meta.enableThinking === true,
-        ...(meta.enableThinking && meta.thinkingBudget ? { thinking_budget: meta.thinkingBudget } : {})
-      } as never,
-      { timeout: meta.timeoutMs ?? BAILIAN_CONFIG.requestTimeoutMs, signal: meta.signal }
-    )) as unknown as { output?: unknown[]; output_text?: string; usage?: unknown; tool_usage?: unknown }
-    const usage = normalizeResponsesUsage(res.usage, res.tool_usage)
+    const { data: stream, response } = (await getBailianClient().responses
+      .create(
+        {
+          model: meta.model,
+          instructions: meta.instructions,
+          input: [{ role: 'user', content }],
+          ...(meta.search === false ? {} : { tools: [{ type: 'web_search' }] }),
+          enable_thinking: meta.enableThinking === true,
+          ...(meta.enableThinking && meta.thinkingBudget ? { thinking_budget: meta.thinkingBudget } : {}),
+          stream: true
+        } as never,
+        { timeout: meta.timeoutMs ?? BAILIAN_CONFIG.requestTimeoutMs, signal: meta.signal }
+      )
+      .withResponse()) as unknown as {
+      data: AsyncIterable<OpenAI.Responses.ResponseStreamEvent>
+      response: Response
+    }
+    const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
+    if (contentType.includes('application/json') && !response.bodyUsed) {
+      const res = (await response.json()) as RawResponsePayload
+      const usage = normalizeResponsesUsage(res.usage, res.tool_usage)
+      await record(meta, usage, Date.now() - t0)
+      return { text: extractResponseText(res), sources: collectSearchSources(res.output), usage }
+    }
+
+    let streamedText = ''
+    let completed: RawResponsePayload | undefined
+    for await (const event of stream) {
+      if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
+        streamedText += event.delta
+      } else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
+        completed = event.response as unknown as RawResponsePayload
+      } else if (event.type === 'response.failed') {
+        const errInfo = (event.response as unknown as RawResponsePayload | undefined)?.error
+        throw Object.assign(new Error(errInfo?.message || '云端看图请求失败'), { code: errInfo?.code })
+      } else if (event.type === 'error') {
+        throw Object.assign(new Error(event.message || '云端看图流异常'), { code: event.code ?? undefined })
+      }
+    }
+    const usage = normalizeResponsesUsage(completed?.usage, completed?.tool_usage)
     await record(meta, usage, Date.now() - t0)
-    return { text: res.output_text ?? '', sources: collectSearchSources(res.output), usage }
+    const text = extractResponseText(completed) || streamedText
+    return { text, sources: collectSearchSources(completed?.output), usage }
   } catch (err) {
     if (!meta.signal?.aborted) await record(meta, EMPTY_USAGE, Date.now() - t0, errorText(err))
     throw err

@@ -10,10 +10,11 @@ import {
   type OrganizeStateVO
 } from '@shared/api'
 import { parseAssistJson } from '@shared/assistJson'
-import { BAILIAN_CONFIG, ORGANIZE_COST, readCloudCredentials } from '../../config/cloudConfig'
+import { AI_SETTING_KEYS, BAILIAN_CONFIG, ORGANIZE_COST, readCloudCredentials } from '../../config/cloudConfig'
 import { BizError } from '../../common/bizError'
 import { getLogger } from '../../common/logger'
 import { isValidDirName } from '../../common/pathUtil'
+import { bumpLibraryVersion } from '../../common/readCache'
 import { getDatabase } from '../../db/client'
 import { getWorkflow, upsertWorkflow } from '../../repositories/aiWorkflowRepository'
 import { findActiveSettings, readSetting, writeSettings } from '../../repositories/appSettingRepository'
@@ -42,9 +43,9 @@ import { habitLines } from './suggestionService'
 const log = getLogger('organize')
 
 // 旧版设置键（用于首次启动时从 app_setting 平滑迁移到 ai_workflow）
-const LEGACY_STATE_KEY = 'ai.organize'
-const RULES_KEY = 'ai.organize.rules'
-const LEGACY_LOOK_FROM_KEY = 'ai.organizeLookFrom'
+const LEGACY_STATE_KEY = AI_SETTING_KEYS.organizeLegacyState
+const RULES_KEY = AI_SETTING_KEYS.organizeRules
+const LEGACY_LOOK_FROM_KEY = AI_SETTING_KEYS.organizeLegacyLookFrom
 // 新建目录最多几个；交给模型的词每类最多几个
 const NEW_FOLDERS_MAX = 12
 const STAT_LIMITS = { characters: 40, works: 30, tags: 60 } as const
@@ -337,6 +338,7 @@ async function assignWithPlan(): Promise<number> {
   const plan = availableRules(persisted?.length ? persisted : state.plan, index)
   const n = await insertOrganizeResults(assignFolders(await findOrganizeTerms(), plan), BAILIAN_CONFIG.chatModel)
   if (n > 0) {
+    bumpLibraryVersion()
     log.info(`一键整理补图：又分了 ${n} 张`)
     config?.onSuggested()
   }
@@ -498,7 +500,10 @@ async function makePlan(): Promise<void> {
     const covered = assignFolders(all, confirmed)
     if (state !== current) return
     if (covered.length) {
-      if (await insertOrganizeResults(covered, 'confirmed-rules')) config?.onSuggested()
+      if (await insertOrganizeResults(covered, 'confirmed-rules')) {
+        bumpLibraryVersion()
+        config?.onSuggested()
+      }
       if (state !== current) return
       const ids = new Set(covered.map((r) => r.imageId))
       all = all.filter((t) => !ids.has(t.imageId))
@@ -655,6 +660,7 @@ async function applyApprovedPlan(plan: OrganizeFolderVO[]): Promise<number> {
     n = await insertOrganizeResults(assignFolders(await findOrganizeTerms(), plan), BAILIAN_CONFIG.chatModel)
     log.info(`一键整理：生成 ${n} 条放进类目录的建议`)
     if (n > 0) {
+      bumpLibraryVersion()
       config?.onSuggested()
     }
   } catch (err) {

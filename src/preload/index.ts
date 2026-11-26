@@ -15,6 +15,7 @@ import {
   type ApiResponse,
   type CategoryProposalVO,
   type AiPolicyVO,
+  type AiUsageStatsVO,
   type AiCompactResult,
   type AiReferencePreview,
   type AppSettings,
@@ -203,7 +204,9 @@ const api = {
     estimate: (): Promise<ApiResponse<ReorganizeEstimateVO>> => ipcRenderer.invoke(IpcChannel.reorganizeEstimate),
     dismissEstimate: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.reorganizeDismissEstimate),
     resetToSource: (): Promise<ApiResponse<ReorganizeResetResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeResetToSource),
-    relook: (): Promise<ApiResponse<ReorganizeRelookResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeRelook)
+    relook: (): Promise<ApiResponse<ReorganizeRelookResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeRelook),
+    resetOne: (imageId: number): Promise<ApiResponse<ReorganizeResetResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeResetOne, imageId),
+    relookOne: (imageId: number): Promise<ApiResponse<ReorganizeRelookResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeRelookOne, imageId)
   },
   rating: {
     progress: (): Promise<ApiResponse<RatingProgressVO>> => ipcRenderer.invoke(IpcChannel.ratingProgress),
@@ -222,6 +225,7 @@ const api = {
   },
   ai: {
     policy: (): Promise<ApiResponse<AiPolicyVO>> => ipcRenderer.invoke(IpcChannel.aiPolicy),
+    usageStats: (): Promise<ApiResponse<AiUsageStatsVO>> => ipcRenderer.invoke(IpcChannel.aiUsageStats),
     referencePreviews: (ids: number[]): Promise<ApiResponse<AiReferencePreview[]>> => ipcRenderer.invoke(IpcChannel.aiReferencePreviews, ids),
     resetRules: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.aiResetRules),
     embeddingLimit: (value: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.aiEmbeddingLimit, value),
@@ -250,6 +254,7 @@ const api = {
       return () => ipcRenderer.removeListener(IpcEvent.aiStream, handler)
     },
     answer: (conversationId: number): Promise<ApiResponse<AiMessageVO>> => ipcRenderer.invoke(IpcChannel.aiAnswer, conversationId),
+    abort: (conversationId: number): Promise<ApiResponse<boolean>> => ipcRenderer.invoke(IpcChannel.aiAbort, conversationId),
     rename: (id: number, title: string): Promise<ApiResponse<AiConversationVO>> => ipcRenderer.invoke(IpcChannel.aiRename, id, title),
     pin: (id: number, pinned: boolean): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.aiPin, id, pinned),
     remove: (id: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.aiDelete, id),

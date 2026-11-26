@@ -232,13 +232,7 @@ describe('看图队列和 AI 建议', () => {
     }
     const { initAiCredentialSettings, saveAiCredentialSettings } = await import('../../src/main/services/aiCredentialSettings')
     process.env.DASHSCOPE_API_KEY = ''
-    vi.stubEnv('ALIYUN_ACCESS_KEY_ID', '')
-    vi.stubEnv('ALIYUN_ACCESS_KEY_SECRET', '')
-    try {
-      await initAiCredentialSettings(dir)
-    } finally {
-      vi.unstubAllEnvs()
-    }
+    await initAiCredentialSettings(dir)
     await look.initLook()
     expect(await look.getLookState()).toMatchObject({ needsApiKey: true, count: 2, activity: 'queued' })
     expect(calls).toHaveLength(0)
@@ -383,12 +377,30 @@ describe('看图队列和 AI 建议', () => {
     const { pg: db } = getDatabase()
     await db.exec(`UPDATE image SET rating = 'GENERAL' WHERE id = 4`)
     const { searchCall } = await import('../../src/main/services/ai/bailianClient')
-    vi.mocked(searchCall).mockRejectedValueOnce(Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }))
+    vi.mocked(searchCall)
+      .mockRejectedValueOnce(Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }))
+      .mockRejectedValueOnce(Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }))
     await look.lookNow(4)
     await idle()
     let s = await look.getLookState()
     expect(s.activity).toBe('idle')
     expect(s.rows).toMatchObject([{ imageId: 4, state: 'FAILED', error: '超时' }])
+
+    // 仅联网主请求超时时，自动降级为纯视觉快速识别并成功落库（不直接标 FAILED）
+    vi.mocked(searchCall)
+      .mockRejectedValueOnce(Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }))
+      .mockResolvedValueOnce({
+        text: '```json\n{"name":"纯视觉兜底","character":"","work":"","tags":["夜空"],"source":"","description":"联网超时后纯视觉识别完成"}\n```',
+        sources: [],
+        usage: { inputTokens: 10, outputTokens: 5, cachedTokens: 0, cacheWriteTokens: 0, imageTokens: 0, searchCount: 0 }
+      })
+    await look.retryLook(s.rows[0].jobId)
+    await idle()
+    expect((await sugg.listSuggestions(4)).find((item) => item.kind === 'name')?.value).toBe('纯视觉兜底')
+
+    // 重置为失败任务继续测格式异常后的二次重试
+    await db.exec(`DELETE FROM image_ai_result WHERE image_id = 4; UPDATE ai_job SET status = 'FAILED', error = '超时' WHERE image_id = 4`)
+    s = await look.getLookState()
     const truncated = { text: '{"name":', sources: [], usage: { inputTokens: 5, outputTokens: 1, cachedTokens: 0, cacheWriteTokens: 0, imageTokens: 0, searchCount: 0 } }
     vi.mocked(searchCall).mockResolvedValueOnce(truncated)
     await look.retryLook(s.rows[0].jobId)
@@ -665,9 +677,11 @@ describe('看图队列和 AI 建议', () => {
     await idle()
     const baselineInstructions = calls[0].instructions
 
-    // 若本次重看请求失败，原有待确认建议必须保留不被删除
+    // 若本次重看请求失败（主请求与纯视觉降级均超时），原有待确认建议必须保留不被删除
     calls.length = 0
-    vi.mocked(searchCall).mockRejectedValueOnce(Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }))
+    vi.mocked(searchCall)
+      .mockRejectedValueOnce(Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }))
+      .mockRejectedValueOnce(Object.assign(new Error('Request timed out.'), { name: 'APIConnectionTimeoutError' }))
     const failedSt = await look.refreshSuggestion(imgId)
     expect(failedSt).toEqual({ refreshCount: 1, maxRefreshes: 5, active: true })
     await idle()
@@ -744,5 +758,30 @@ describe('看图队列和 AI 建议', () => {
     expect(await look.getSuggestionRefreshStatus(imgId)).toEqual({ refreshCount: 5, maxRefreshes: 5, active: false })
     // 超过 5 次上限后拒绝
     await expect(look.refreshSuggestion(imgId)).rejects.toMatchObject({ code: 'CONFLICT' })
+  })
+
+  it('网格与详情页重新识别遮罩（activeImageIds）仅针对已配密钥下的 refreshSuggestion / reorganize 任务，不含普通排队任务', async () => {
+    const { aiJob } = await import('../../src/main/db/schema')
+    const { db } = getDatabase()
+    await db.delete(aiJob)
+    await db.insert(aiJob).values([
+      { kind: 'LOOK', status: 'QUEUED', imageId: 1, priority: 0, payload: null },
+      { kind: 'LOOK', status: 'QUEUED', imageId: 2, priority: 5, payload: { reorganize: true } },
+      { kind: 'LOOK', status: 'QUEUED', imageId: 3, priority: -1, payload: { refreshSuggestion: true } }
+    ])
+    const state = await look.getLookState()
+    expect(state.activeImageIds).toEqual([2, 3])
+    expect(state.activeImageIds).not.toContain(1)
+
+    const prevKey = process.env.DASHSCOPE_API_KEY
+    process.env.DASHSCOPE_API_KEY = ''
+    try {
+      const noKeyState = await look.getLookState()
+      expect(noKeyState.needsApiKey).toBe(true)
+      expect(noKeyState.activeImageIds).toEqual([])
+    } finally {
+      process.env.DASHSCOPE_API_KEY = prevKey
+      await db.delete(aiJob)
+    }
   })
 })

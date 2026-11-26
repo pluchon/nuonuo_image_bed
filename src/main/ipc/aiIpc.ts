@@ -5,6 +5,7 @@ import { attachmentOriginal } from '../repositories/aiConversationRepository'
 import { referencePreviews } from '../repositories/aiReferenceRepository'
 import { changePreference, getAiPolicy, resetOrganizeRules, setEmbeddingLimit } from '../services/ai/aiPolicy'
 import {
+  abortAnswer,
   answer,
   ask,
   compactConversation,
@@ -26,7 +27,13 @@ import { scheduleEmbedding } from '../services/ai/embeddingService'
 import { cancelAllLooks, getLookState, getSuggestionRefreshStatus, lookNow, refreshSuggestion, retryLook } from '../services/ai/lookService'
 import { predictNext } from '../services/ai/nextPrediction'
 import { approveOrganize, cancelOrganize, estimateOrganize, getOrganizeState, startOrganize } from '../services/ai/organizeService'
-import { estimateReorganize, resetOrganizedToSource, startReorganizeRelook } from '../services/ai/reorganizeService'
+import {
+  estimateReorganize,
+  relookSingleImage,
+  resetOrganizedToSource,
+  resetSingleImageToSource,
+  startReorganizeRelook
+} from '../services/ai/reorganizeService'
 import { acceptAllSuggestions, assistPrompt, decideMany, decideSuggestion, importAssist, listSuggestions } from '../services/ai/suggestionService'
 import { getRatingProgress } from '../services/rating/ratingService'
 import { handle } from './handle'
@@ -86,14 +93,23 @@ export function registerAiIpc(paths: DataPaths): void {
         },
         emitStream
       )
-      emitStream({ kind: 'done' })
+      emitStream({ kind: reply.interrupted ? 'aborted' : 'done' })
       return reply
     } catch (err) {
       emitStream({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
       throw err
     } finally { scheduleEmbedding() }
   })
+  handle(IpcChannel.aiAbort, async (_event, conversationId: number) => {
+    requireDatabase()
+    return abortAnswer(conversationId)
+  })
   handle(IpcChannel.aiPolicy, async () => { requireDatabase(); return getAiPolicy() })
+  handle(IpcChannel.aiUsageStats, async () => {
+    requireDatabase()
+    const { getAiUsageStats } = await import('../services/ai/usageStatsService')
+    return getAiUsageStats()
+  })
   handle(IpcChannel.aiReferencePreviews, async (_event, ids: number[]) => { requireDatabase(); return referencePreviews(ids) })
   handle(IpcChannel.aiResetRules, async () => { requireDatabase(); await resetOrganizeRules() })
   handle(IpcChannel.aiEmbeddingLimit, async (_event, limit: number) => {
@@ -274,6 +290,14 @@ export function registerAiIpc(paths: DataPaths): void {
   handle(IpcChannel.reorganizeRelook, async () => {
     requireDatabase()
     return startReorganizeRelook()
+  })
+  handle(IpcChannel.reorganizeResetOne, async (_event, imageId: number) => {
+    requireDatabase()
+    return resetSingleImageToSource(imageId).then(refreshImageIndex)
+  })
+  handle(IpcChannel.reorganizeRelookOne, async (_event, imageId: number) => {
+    requireDatabase()
+    return relookSingleImage(imageId)
   })
   handle(IpcChannel.assistPrompt, async (_event, imageId: number) => {
     requireDatabase()

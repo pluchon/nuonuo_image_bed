@@ -71,8 +71,10 @@ export const IpcChannel = {
   aiRecallMessage: 'ai:recallMessage',
   aiRecalledDraft: 'ai:recalledDraft',
   aiAnswer: 'ai:answer',
+  aiAbort: 'ai:abort',
   aiCompact: 'ai:compact',
   aiPolicy: 'ai:policy',
+  aiUsageStats: 'ai:usageStats',
   aiReferencePreviews: 'ai:referencePreviews',
   aiEmbeddingLimit: 'ai:embeddingLimit',
   aiResetRules: 'ai:resetRules',
@@ -107,6 +109,8 @@ export const IpcChannel = {
   reorganizeDismissEstimate: 'reorganize:dismissEstimate',
   reorganizeResetToSource: 'reorganize:resetToSource',
   reorganizeRelook: 'reorganize:relook',
+  reorganizeResetOne: 'reorganize:resetOne',
+  reorganizeRelookOne: 'reorganize:relookOne',
   windowSetTheme: 'window:setTheme',
   windowMinimize: 'window:minimize',
   windowToggleMaximize: 'window:toggleMaximize',
@@ -538,11 +542,30 @@ export interface AiCompactResult {
   checkpoint: { messageId: number; usage: AiContextUsage } | null
 }
 
+export type AiTimelineBlock =
+  | { type: 'action'; id: string; tool: string; summary: string; status: 'running' | 'done' | 'failed' | 'aborted' }
+  | { type: 'narration'; text: string }
+
 export interface AiStreamEvent {
   conversationId: number
-  kind: 'status' | 'delta' | 'reset' | 'done' | 'error'
+  kind:
+    | 'status'
+    | 'delta'
+    | 'narration_commit'
+    | 'action_start'
+    | 'action_end'
+    | 'memory_notice'
+    | 'reset'
+    | 'done'
+    | 'error'
+    | 'aborted'
   text?: string
   tool?: string
+  actionId?: string
+  summary?: string
+  status?: 'running' | 'done' | 'failed' | 'aborted'
+  block?: AiTimelineBlock
+  memoryNotice?: AiMemoryNotice
 }
 
 export interface AiPolicyVO {
@@ -561,6 +584,12 @@ export interface AiReplyCacheUsage {
   cachedTokens: number
 }
 
+// 本轮记住/更新/遗忘偏好时，附带给用户看的轻量提示。
+export interface AiMemoryNotice {
+  action?: 'save' | 'update' | 'forget'
+  notices: string[]
+}
+
 // 对话里的一条消息：你说的话，或诺诺的回复
 export interface AiMessageVO {
   scope?: DirKeyDTO | null
@@ -569,6 +598,9 @@ export interface AiMessageVO {
   references?: AiImageReference[]
   categoryProposalId?: number
   proposalNote?: true
+  memoryNotice?: AiMemoryNotice
+  blocks?: AiTimelineBlock[]
+  interrupted?: boolean
   id: number
   role: 'user' | 'assistant'
   text: string
@@ -756,6 +788,23 @@ export interface ReorganizeEstimateVO {
   tokens: number
   yuan: number
   ratingLeft: number
+  pendingSuggestionCount?: number
+  blockedByRatingCount?: number
+  inQueueCount?: number
+}
+
+export type ApiKind = 'chat' | 'compact' | 'look' | 'dream' | 'translate' | 'identify' | 'embed' | 'organize' | 'predict'
+
+export const API_KIND_META: Record<ApiKind, { label: string }> = {
+  chat: { label: '助手对话' },
+  look: { label: '诺诺看图' },
+  organize: { label: '一键整理' },
+  embed: { label: '画面向量' },
+  compact: { label: '对话精简' },
+  dream: { label: '空闲做梦' },
+  translate: { label: '词表翻译' },
+  identify: { label: '以图找图' },
+  predict: { label: '指令联想' }
 }
 
 // 重新整理“归回源目录”的结果
@@ -778,5 +827,77 @@ export const ORGANIZE_TERMS_MAX = 20
 // 一句话最多几个字、对话名最多几个字
 export const AI_TEXT_MAX = 500
 export const AI_TITLE_MAX = 30
+
+export interface AiUsageSummary {
+  totalTokens: number
+  inputTokens: number
+  cachedTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+  imageTokens: number
+  totalCalls: number
+  successCalls: number
+  errorCalls: number
+  batchCalls: number
+  searchCalls: number
+  estCostYuan: number
+  savedCostYuan: number
+  cloudHitRate: number
+  localHits: number
+}
+
+export interface AiUsageDailyPoint {
+  date: string
+  totalTokens: number
+  inputTokens: number
+  cachedTokens: number
+  outputTokens: number
+  calls: number
+  estCostYuan: number
+}
+
+export interface AiUsageSeriesPoint {
+  key: string
+  label: string
+  inputFreshTokens: number
+  cachedTokens: number
+  outputTokens: number
+  totalTokens: number
+  calls: number
+  estCostYuan: number
+}
+
+export interface AiUsageKindRow {
+  api: ApiKind
+  label: string
+  calls: number
+  totalTokens: number
+  estCostYuan: number
+  avgLatencyMs: number
+  errorCalls: number
+}
+
+export interface AiUsageRadarAxis {
+  key: 'cacheHit' | 'localHit' | 'batchRatio' | 'successRate' | 'costSaved'
+  label: string
+  value: number
+  display: string
+}
+
+export interface AiUsageStatsVO {
+  summary: AiUsageSummary
+  heatmap: AiUsageDailyPoint[]
+  availableYears: number[]
+  heatmapByYear: Record<number, AiUsageDailyPoint[]>
+  series: {
+    d7: AiUsageSeriesPoint[]
+    d15: AiUsageSeriesPoint[]
+    d30: AiUsageSeriesPoint[]
+    m6: AiUsageSeriesPoint[]
+    m12: AiUsageSeriesPoint[]
+  }
+  byKind: AiUsageKindRow[]
+  radar: AiUsageRadarAxis[]
+}
 
 export type { AppSettings }

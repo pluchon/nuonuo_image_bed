@@ -10,6 +10,9 @@ import type {
   AiStreamEvent
 } from '@shared/api'
 import { unwrap } from './request'
+import type { AiUsageStatsVO } from '@shared/api'
+
+export const fetchAiUsageStats = (): Promise<AiUsageStatsVO> => unwrap(window.api.ai.usageStats())
 
 // 诺诺能不能用（有没有配置云端凭证）
 export function fetchAiStatus(): Promise<AiStatusVO> {
@@ -39,6 +42,11 @@ export function askNono(dto: AiAskDTO): Promise<AiAskResultVO> {
 // 取这段对话最后一句话的回复
 export function fetchAnswer(conversationId: number): Promise<AiMessageVO> {
   return unwrap(window.api.ai.answer(conversationId))
+}
+
+// 中断这段对话正在生成的回复
+export function abortAnswer(conversationId: number): Promise<boolean> {
+  return unwrap(window.api.ai.abort(conversationId))
 }
 
 export function editMessage(id: number, messageId: number, text: string): Promise<AiMessageVO> {
