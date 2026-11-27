@@ -13,17 +13,20 @@ export interface DatabaseLocation {
 }
 
 let bootState: DbBootState = 'NOT_OPENED'
+let lifecycleQueue: Promise<unknown> = Promise.resolve()
+
+function enqueueDbLifecycle<T>(fn: () => Promise<T>): Promise<T> {
+  const next = lifecycleQueue.then(fn, fn)
+  lifecycleQueue = next.then(() => undefined, () => undefined)
+  return next
+}
 
 // 当前数据库状态
 export function getDbBootState(): DbBootState {
   return bootState
 }
 
-// 打开图库数据库：先拿应用锁（被占用 → LOCKED），再打开并迁移（失败 → BROKEN）。失败时不删除、不重建任何数据
-export async function bootDatabase(
-  location: DatabaseLocation,
-  probe: ProcessProbe = defaultProcessProbe
-): Promise<DbBootState> {
+async function bootDatabaseInternal(location: DatabaseLocation, probe: ProcessProbe = defaultProcessProbe): Promise<DbBootState> {
   if (isDatabaseOpen()) {
     bootState = 'READY'
     return bootState
@@ -53,12 +56,37 @@ export async function bootDatabase(
   return bootState
 }
 
-// 关闭数据库并释放锁，退出前调用
-export async function shutdownDatabase(lockFile: string): Promise<void> {
+async function shutdownDatabaseInternal(lockFile: string): Promise<void> {
   try {
     await closeDatabase()
   } finally {
     releaseDbLock(lockFile)
     bootState = 'NOT_OPENED'
   }
+}
+
+// 打开图库数据库：先拿应用锁（被占用 → LOCKED），再打开并迁移（失败 → BROKEN）。失败时不删除、不重建任何数据
+export function bootDatabase(
+  location: DatabaseLocation,
+  probe: ProcessProbe = defaultProcessProbe
+): Promise<DbBootState> {
+  return enqueueDbLifecycle(() => bootDatabaseInternal(location, probe))
+}
+
+// 关闭数据库并释放锁，退出前调用
+export function shutdownDatabase(lockFile: string): Promise<void> {
+  return enqueueDbLifecycle(() => shutdownDatabaseInternal(lockFile))
+}
+
+// 独占数据库生命周期队列执行恢复切换，防止重试打开与目录替换并发交错
+export function runDatabaseRestore<T>(
+  location: DatabaseLocation,
+  fn: (ops: { boot: () => Promise<DbBootState>; shutdown: () => Promise<void> }) => Promise<T>
+): Promise<T> {
+  return enqueueDbLifecycle(() =>
+    fn({
+      boot: () => bootDatabaseInternal(location),
+      shutdown: () => shutdownDatabaseInternal(location.lockFile)
+    })
+  )
 }

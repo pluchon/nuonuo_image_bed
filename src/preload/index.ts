@@ -42,6 +42,8 @@ import {
   type ThemeMode,
   type DataInfoVO,
   type CacheCleanVO,
+  type AutoSnapshotVO,
+  type RestoreBackupDTO,
   type AiAskDTO,
   type AiPredictionDTO,
   type AiRecalledDraft,
@@ -65,6 +67,8 @@ const api = {
     openDataDir: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.systemOpenDataDir),
     cleanCache: (): Promise<ApiResponse<CacheCleanVO>> => ipcRenderer.invoke(IpcChannel.systemCleanCache),
     exportBackup: (): Promise<ApiResponse<string | null>> => ipcRenderer.invoke(IpcChannel.systemExportBackup),
+    listSnapshots: (): Promise<ApiResponse<AutoSnapshotVO[]>> => ipcRenderer.invoke(IpcChannel.systemListSnapshots),
+    restoreBackup: (dto: RestoreBackupDTO): Promise<ApiResponse<boolean>> => ipcRenderer.invoke(IpcChannel.systemRestoreBackup, dto),
     pickFolder: (title: string): Promise<ApiResponse<string | null>> => ipcRenderer.invoke(IpcChannel.systemPickFolder, title)
   },
   settings: {

@@ -20,6 +20,8 @@ export const IpcChannel = {
   systemOpenDataDir: 'system:openDataDir',
   systemCleanCache: 'system:cleanCache',
   systemExportBackup: 'system:exportBackup',
+  systemListSnapshots: 'system:listSnapshots',
+  systemRestoreBackup: 'system:restoreBackup',
   systemPickFolder: 'system:pickFolder',
   libraryGetOverview: 'library:getOverview',
   libraryAddRoot: 'library:addRoot',
@@ -132,6 +134,16 @@ export interface CacheCleanVO {
   removed: number
   freedBytes: number
 }
+
+// 自动快照元数据
+export interface AutoSnapshotVO {
+  name: string
+  createdAt: string
+  byteSize: number
+}
+
+// 恢复备份来源：指定自动快照或弹窗选择文件
+export type RestoreBackupDTO = { kind: 'snapshot'; name: string } | { kind: 'pick' }
 
 // 主进程主动推给渲染进程的事件
 export const IpcEvent = {
