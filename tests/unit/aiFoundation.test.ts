@@ -7,7 +7,7 @@ import { aiEvent, aiJob, aiProfile, apiUsage } from '../../src/main/db/schema'
 import { findRecentUsage, insertApiUsage } from '../../src/main/repositories/apiUsageRepository'
 import { checkHitRate, chatCall, getBailianClient, searchCall } from '../../src/main/services/ai/bailianClient'
 import { embed } from '../../src/main/services/ai/embeddingClient'
-import { EMBEDDING_CONFIG } from '../../src/main/config/cloudConfig'
+import { CHAT_SAMPLING, EMBEDDING_CONFIG } from '../../src/main/config/cloudConfig'
 import { assertCacheMarks, buildMessages, countCacheMarks, markStepCache, stableStringify } from '../../src/main/services/ai/promptPrefix'
 import { collectSearchSources, keepToolSources } from '../../src/main/services/ai/searchSources'
 import { normalizeChatUsage, normalizeResponsesUsage, reportedChatCache, textHitRate } from '../../src/main/services/ai/usage'
@@ -290,7 +290,7 @@ describe('AI 表和记账', () => {
     }
   })
 
-  it('chatCall 默认角色对话自动启用 Qwen3 角色扮演采样参数（temperature / top_p / presence_penalty）', async () => {
+  it('chatCall 默认角色对话自动对齐 CHAT_SAMPLING.conversational 采样参数', async () => {
     vi.stubEnv('DASHSCOPE_API_KEY', 'fixture-sampling')
     const spy = vi.spyOn(getBailianClient().chat.completions, 'create').mockResolvedValueOnce({
       choices: [{ message: { role: 'assistant', content: '哼，才没有理你。' }, finish_reason: 'stop' }],
@@ -305,9 +305,10 @@ describe('AI 表和记账', () => {
       })
       expect(spy).toHaveBeenCalledTimes(1)
       const payload = spy.mock.calls[0]?.[0] as unknown as Record<string, unknown>
-      expect(payload.temperature).toBe(0.88)
-      expect(payload.top_p).toBe(0.9)
-      expect(payload.presence_penalty).toBe(0.4)
+      expect(payload.temperature).toBe(CHAT_SAMPLING.conversational.temperature)
+      expect(payload.top_p).toBe(CHAT_SAMPLING.conversational.topP)
+      expect(payload.presence_penalty).toBe(CHAT_SAMPLING.conversational.presencePenalty)
+      expect(payload.frequency_penalty).toBe(CHAT_SAMPLING.conversational.frequencyPenalty)
       expect(payload.enable_thinking).toBe(false)
     } finally {
       spy.mockRestore()

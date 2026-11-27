@@ -120,7 +120,7 @@ export async function historyTurns(history: AiMessageEntity[], currentIncludeR18
   return { turns, previousResults }
 }
 
-// 第④层：当前时间、范围、是否包含 R-18、检索到的记忆、动态情景提示，加上这句话
+// 第④层：当前时间、范围、是否包含 R-18、检索到的记忆、动态情景提示，以 <context> 区块挂在当轮 user 消息头部
 export function buildTurnTail(
   text: string,
   scope: string | null,
@@ -132,31 +132,35 @@ export function buildTurnTail(
 ): PromptMessage[] {
   const pad = (n: number): string => String(n).padStart(2, '0')
   const time = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`
-  const memo = memories.length ? `\n[软件附注] 记得的偏好：\n${memories.map((m) => `- ${m}`).join('\n')}` : ''
-  const session = sessionState ? `\n${sessionState}` : ''
-  const situational: string[] = []
-  if (cues?.isFirstTurn) {
-    situational.push('[新对话开场] 以上示范仅用于定调口语节奏，下面才是用户刚发来的第一句真实消息，切勿把示范内容当成用户刚刚说过的话。')
+  const scopeDesc = scope ? `「${scope}」` : cues?.includeOrganized ? '全部类目录与已整理图片' : '全部类目录'
+  const contextLines: string[] = [`当前时间 ${time}。图库工具范围为${scopeDesc}，${includeR18 ? '包含' : '不包含'} R-18。`]
+  if (memories.length) {
+    contextLines.push(`[软件附注] 记得的偏好：\n${memories.map((m) => `- ${m}`).join('\n')}`)
   }
-  situational.push(buildPersonaCue(text, cues?.recentAssistantTexts ?? [], { compacted: cues?.compacted, turnCount: cues?.turnCount }))
+  if (sessionState) {
+    contextLines.push(sessionState)
+  }
+  if (cues?.isFirstTurn) {
+    contextLines.push('[新对话开场] 以上示范仅用于定调口语节奏，下面才是用户刚发来的第一句真实消息，切勿把示范内容当成用户刚刚说过的话。')
+  }
+  contextLines.push(buildPersonaCue(text, cues?.recentAssistantTexts ?? [], { compacted: cues?.compacted, turnCount: cues?.turnCount }))
   if (cues?.previousInterrupted) {
-    situational.push('[情景] 上一轮在半途被主人打断，直接顺着新指示接上，不道歉，不重复刚才已经试过的同参数查询。')
+    contextLines.push('[情景] 上一轮在半途被主人打断，直接顺着新指示接上，不道歉，不重复刚才已经试过的同参数查询。')
   }
   if (cues?.addedTags?.length) {
-    situational.push(`[图库最新变更] 新增可用标签（${cues.includeOrganized ? '类目录与已整理' : '类目录已确认'}）：${cues.addedTags.join('、')}`)
+    contextLines.push(`[图库最新变更] 新增可用标签（${cues.includeOrganized ? '类目录与已整理' : '类目录已确认'}）：${cues.addedTags.join('、')}`)
   }
-  const scopeDesc = scope ? `「${scope}」` : cues?.includeOrganized ? '全部类目录与已整理图片' : '全部类目录'
-  const cueText = situational.length ? `\n${situational.join('\n')}` : ''
+  const userTextWithContext = `<context>\n${contextLines.join('\n')}\n</context>\n\n${text}`
   const userMessage: PromptMessage = cues?.imageUrls?.length
     ? {
         role: 'user',
-        content: [...cues.imageUrls.map((url) => ({ type: 'image_url' as const, image_url: { url } })), { type: 'text' as const, text }]
+        content: [
+          ...cues.imageUrls.map((url) => ({ type: 'image_url' as const, image_url: { url } })),
+          { type: 'text' as const, text: userTextWithContext }
+        ]
       }
-    : { role: 'user', content: text }
-  return [
-    { role: 'system', content: `当前时间 ${time}。图库工具范围为${scopeDesc}，${includeR18 ? '包含' : '不包含'} R-18。${memo}${session}${cueText}` },
-    userMessage
-  ]
+    : { role: 'user', content: userTextWithContext }
+  return [userMessage]
 }
 
 export function tailBytes(tail: PromptMessage[]): number {

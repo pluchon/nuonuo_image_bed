@@ -230,6 +230,10 @@ export const excludeImageTool = defineTool({
     if (isToolError(parsed)) return `${start} · 未执行`
     return typeof parsed?.remaining === 'number' ? `${start} · 剩余 ${parsed.remaining} 张` : `${start} · 已排除`
   },
+  terminatesTurn(outcome) {
+    if (outcome?.type !== 'exclusion') return null
+    return { text: outcome.text }
+  },
   parameters: {
     type: 'object',
     properties: {

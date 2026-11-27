@@ -5,15 +5,29 @@ import sharp from 'sharp'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closeDatabase, getDatabase, openDatabase } from '../../src/main/db/client'
 import { bumpLibraryVersion, getCachedDictionary, setCachedDictionary } from '../../src/main/common/readCache'
+import { CHAT_SAMPLING, EMBEDDING_CONFIG } from '../../src/main/config/cloudConfig'
 import { PERSONA_FEW_SHOT_MESSAGES } from '../../src/main/services/ai/assistantPrompt'
+import { configureEmbedding } from '../../src/main/services/ai/embeddingService'
 import { microcompactTail } from '../../src/main/services/ai/harness/context'
+import { runAgentLoop } from '../../src/main/services/ai/harness/harness'
+import type { HarnessHook } from '../../src/main/services/ai/harness/hooks'
 import { buildPersonaCue, detectPersonaStance, isPureBanter } from '../../src/main/services/ai/harness/personaState'
 import { ACTION_ICON, actionIconPath, splitActionSummary, visibleTimelineBlocks } from '../../src/renderer/src/utils/actionDisplay'
 import { defineTool, dispatchTool, validateToolArgs } from '../../src/main/services/ai/harness/toolRegistry'
+import { ASSISTANT_TOOL_MAP, ASSISTANT_TOOLS } from '../../src/main/services/ai/harness/tools'
 import { createInitialHarnessState, reduceToolOutcome } from '../../src/main/services/ai/harness/types'
 import { evaluateVisualTags, normalizeVisualTags } from '../../src/main/services/ai/search/visualMatcher'
 
-const calls: Array<{ messages: unknown[]; tools: unknown[]; enableThinking?: boolean; thinkingBudget?: number }> = []
+const calls: Array<{
+  messages: unknown[]
+  tools: unknown[]
+  enableThinking?: boolean
+  thinkingBudget?: number
+  temperature?: number
+  topP?: number
+  presencePenalty?: number
+  frequencyPenalty?: number
+}> = []
 type ScriptedTurn = {
   content?: string
   tool_calls?: unknown[]
@@ -36,6 +50,10 @@ vi.mock('../../src/main/services/ai/bailianClient', () => ({
     tools?: unknown[]
     enableThinking?: boolean
     thinkingBudget?: number
+    temperature?: number
+    topP?: number
+    presencePenalty?: number
+    frequencyPenalty?: number
     signal?: AbortSignal
     onDelta?: (delta: string) => void
   }) => {
@@ -43,7 +61,11 @@ vi.mock('../../src/main/services/ai/bailianClient', () => ({
       messages: JSON.parse(JSON.stringify(input?.messages ?? [])),
       tools: input?.tools ?? [],
       enableThinking: input?.enableThinking,
-      thinkingBudget: input?.thinkingBudget
+      thinkingBudget: input?.thinkingBudget,
+      temperature: input?.temperature,
+      topP: input?.topP,
+      presencePenalty: input?.presencePenalty,
+      frequencyPenalty: input?.frequencyPenalty
     })
     const entry = script.shift()
     const next = entry?.onCall
@@ -417,7 +439,10 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
       expect(reply.text).not.toBe('没找到符合条件的图片。')
       expect(events.some((e) => e.kind === 'delta')).toBe(true)
 
-      const step0OfTurn2 = String((calls[2].messages.at(-2) as { content?: unknown })?.content ?? '')
+      const turn2Msgs = calls[2].messages as Array<{ role: string; content?: unknown }>
+      expect(turn2Msgs.filter((m) => m.role === 'system')).toHaveLength(1)
+      const step0OfTurn2 = String(turn2Msgs.at(-1)?.content ?? '')
+      expect(step0OfTurn2).toContain('<context>')
       expect(step0OfTurn2).toContain('[会话状态]')
       expect(step0OfTurn2).toContain('本段对话已展示过 3 张图')
       expect(step0OfTurn2).toContain('眼镜学妹')
@@ -651,16 +676,18 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     await answer(q1.conversation.id)
 
     const latestMsgs = calls.at(-1)!.messages as Array<{ role: string; content: unknown }>
+    expect(latestMsgs.filter((m) => m.role === 'system')).toHaveLength(1)
     // 历史保留第 1 轮自然口吻（不替换成“本轮查询了图库”）以及中断记录
-    const historyStr = JSON.stringify(latestMsgs.slice(1, -2))
+    const historyStr = JSON.stringify(latestMsgs.slice(1, -1))
     expect(historyStr).toContain('这几张插画好温柔喵~')
     expect(historyStr).not.toContain('（本轮查询了图库。）')
     expect(historyStr).toContain('[软件记录] 上轮对话被主人半途打断；已执行：检索图库：猫 · 0 张')
 
-    // 第④层注入动态避重与中断衔接提示，且第①②层系统前缀保持字节一致
-    const tailSystem = String((latestMsgs.at(-2) as { content?: unknown })?.content ?? '')
-    expect(tailSystem).toContain('[表达避重] 最近两轮刚用过“喵”或颜文字')
-    expect(tailSystem).toContain('[情景] 上一轮在半途被主人打断')
+    // 第④层以 <context> 注入动态避重与中断衔接提示，且第①②层系统前缀保持字节一致
+    const tailUser = String(latestMsgs.at(-1)?.content ?? '')
+    expect(tailUser).toContain('<context>')
+    expect(tailUser).toContain('[表达避重] 最近两轮刚用过“喵”或颜文字')
+    expect(tailUser).toContain('[情景] 上一轮在半途被主人打断')
     expect(JSON.stringify(latestMsgs[0])).toBe(JSON.stringify(calls[0].messages[0]))
   })
 
@@ -742,9 +769,12 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
       expect(followReply.text).toBe('好嘞，那我接着按刚才的结果给你挑一张~')
 
       const followMsgs = calls.at(-1)!.messages as Array<{ role: string; content: unknown }>
+      expect(followMsgs.filter((m) => m.role === 'system')).toHaveLength(1)
       const prevAssistantStr = JSON.stringify(followMsgs.findLast((m) => m.role === 'assistant'))
       expect(prevAssistantStr).toContain('[软件记录] 上轮对话被主人半途打断；已执行：检索图库：glasses · 2 张；记住一条偏好 · 已保存')
-      expect(String((followMsgs.at(-2) as { content?: unknown })?.content ?? '')).toContain('[情景] 上一轮在半途被主人打断')
+      const followTail = String(followMsgs.at(-1)?.content ?? '')
+      expect(followTail).toContain('<context>')
+      expect(followTail).toContain('[情景] 上一轮在半途被主人打断')
     } finally {
       await pg.query('DELETE FROM ai_memory')
     }
@@ -810,8 +840,10 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     await ask({ conversationId: qOld.conversation.id, text: '刚整理了新图吗', scope: null, includeR18: false })
     await answer(qOld.conversation.id)
     const ongoingMsgs = calls.at(-1)!.messages as Array<{ role: string; content: unknown }>
+    expect(ongoingMsgs.filter((m) => m.role === 'system')).toHaveLength(1)
     expect(JSON.stringify(ongoingMsgs[0])).toBe(oldPrefix)
-    const ongoingTail = String((ongoingMsgs.at(-2) as { content?: unknown })?.content ?? '')
+    const ongoingTail = String(ongoingMsgs.at(-1)?.content ?? '')
+    expect(ongoingTail).toContain('<context>')
     expect(ongoingTail).toContain('热感知星空')
     expect(ongoingTail).not.toContain('仅建议雪花')
     expect(ongoingTail).not.toContain('仅源目录火羽')
@@ -1015,16 +1047,20 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
 
     const step0Msgs = calls.at(-2)!.messages as Array<{ role: string; content?: unknown }>
     const step1Msgs = calls.at(-1)!.messages as Array<{ role: string; content?: unknown }>
+    expect(step0Msgs.filter((m) => m.role === 'system')).toHaveLength(1)
+    expect(step1Msgs.filter((m) => m.role === 'system')).toHaveLength(1)
     expect(JSON.stringify(step0Msgs[0])).toBe(oldPrefix)
     expect(JSON.stringify(step1Msgs[0])).toBe(oldPrefix)
 
-    const step0Tail = String((step0Msgs.at(-2) as { content?: unknown })?.content ?? '')
+    const step0Tail = String(step0Msgs.at(-1)?.content ?? '')
+    expect(step0Tail).toContain('<context>')
     expect(step0Tail).toContain('全部类目录与已整理图片')
     expect(step0Tail).toContain('轮间新源标签')
 
     const midNotice = step1Msgs.find(
-      (m) => m.role === 'system' && JSON.stringify(m.content).includes('[图库实时新增]')
+      (m) => m.role === 'user' && JSON.stringify(m.content).includes('[图库实时新增]')
     )
+    expect(JSON.stringify(midNotice?.content ?? '')).toContain('<context>')
     expect(JSON.stringify(midNotice?.content ?? '')).toContain('回答中途新标签')
     expect(JSON.stringify(midNotice?.content ?? '')).not.toContain('轮间新源标签')
   })
@@ -1180,7 +1216,14 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(detectPersonaStance('帮我找几张可爱猫娘图')).toBe('teasing')
 
     expect(isPureBanter('臭杂鱼')).toBe(true)
+    expect(isPureBanter('看你今天挺精神的')).toBe(true)
+    expect(isPureBanter('你为什么这么可爱')).toBe(true)
     expect(isPureBanter('帮我找几张猫娘图')).toBe(false)
+    expect(isPureBanter('帮我找图')).toBe(false)
+    expect(isPureBanter('找猫娘')).toBe(false)
+    expect(isPureBanter('看看图库')).toBe(false)
+    expect(isPureBanter('查一下')).toBe(false)
+    expect(isPureBanter('写代码')).toBe(false)
 
     const banterCue = buildPersonaCue('臭杂鱼')
     expect(banterCue).toContain('互损斗嘴')
@@ -1197,22 +1240,26 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     const openCue = buildPersonaCue('还有吗', ['啊？你才刚说完嘛'])
     expect(openCue).toContain('啊？')
 
-    // 验证实际对话流中：首轮带 [新对话开场]、次轮省略；不同心境只改第④层，第①②层与少样本前缀字节完全不变
+    // 验证实际对话流中：首轮带 [新对话开场]、次轮省略；不同心境只改第④层 <context>，第①②层与少样本前缀字节完全不变，且无中置 system
     script.push({ content: '啊？你别突然来这套行不行，真的，耳朵都要热了' }, { content: '行吧，累了就先歇着，别硬扛。' })
     const q = await ask({ conversationId: null, text: '最喜欢你了', scope: null, includeR18: false })
     await answer(q.conversation.id)
     const firstMsgs = calls.at(-1)!.messages as Array<{ role: string; content: unknown }>
+    expect(firstMsgs.filter((m) => m.role === 'system')).toHaveLength(1)
     const prefixLen = 1 + PERSONA_FEW_SHOT_MESSAGES.length
     expect(firstMsgs.slice(1, prefixLen).map((m) => m.role)).toEqual(PERSONA_FEW_SHOT_MESSAGES.map((m) => m.role))
-    const firstTail = String((firstMsgs.at(-2) as { content?: unknown })?.content ?? '')
+    const firstTail = String(firstMsgs.at(-1)?.content ?? '')
+    expect(firstTail).toContain('<context>')
     expect(firstTail).toContain('[新对话开场]')
     expect(firstTail).toContain('被直球戳中')
 
     await ask({ conversationId: q.conversation.id, text: '今天好累呀', scope: null, includeR18: false })
     await answer(q.conversation.id)
     const secondMsgs = calls.at(-1)!.messages as Array<{ role: string; content: unknown }>
+    expect(secondMsgs.filter((m) => m.role === 'system')).toHaveLength(1)
     expect(JSON.stringify(secondMsgs.slice(0, prefixLen))).toBe(JSON.stringify(firstMsgs.slice(0, prefixLen)))
-    const secondTail = String((secondMsgs.at(-2) as { content?: unknown })?.content ?? '')
+    const secondTail = String(secondMsgs.at(-1)?.content ?? '')
+    expect(secondTail).toContain('<context>')
     expect(secondTail).not.toContain('[新对话开场]')
     expect(secondTail).toContain('嘴硬心软')
   })
@@ -1418,5 +1465,195 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
         DELETE FROM tag WHERE name = 'R18专属测试';
       `)
     }
+  })
+
+  it('发图提问共用固定 ASSISTANT_TOOLS 前缀不击穿缓存，并支持 search_similar_image 声明式早停与无附件校验', async () => {
+    const { pg } = getDatabase()
+    const noAttach = await dispatchTool(
+      ASSISTANT_TOOL_MAP,
+      'search_similar_image',
+      '{}',
+      {
+        userText: '找相似',
+        query: '找相似',
+        hasInputContext: false,
+        tags: [],
+        dirs: undefined,
+        includeOrganized: false,
+        includeR18: false,
+        userMessageId: 1,
+        readReferences: async () => []
+      },
+      createInitialHarnessState(false, false)
+    )
+    expect(JSON.parse(noAttach.content)).toEqual({
+      error: '本轮没有上传图片附件，按文字找图请调用 search_images'
+    })
+
+    const vec = new Array(1024).fill(0)
+    vec[0] = 1
+    const { rows: [targetImg] } = await pg.query<{ id: number }>("SELECT id FROM image WHERE content_hash = 'merge-a' LIMIT 1")
+    await pg.query(
+      'INSERT INTO image_embedding (image_id, model, embedding) VALUES ($1, $2, $3::vector)',
+      [targetImg.id, EMBEDDING_CONFIG.model, `[${vec.join(',')}]`]
+    )
+    configureEmbedding({ thumbsDir: join(dir, 'thumbs'), tempDir: join(dir, 'tmp'), canRun: () => true })
+    const { rateFileNow } = await import('../../src/main/services/rating/ratingService')
+    const { embed } = await import('../../src/main/services/ai/embeddingClient')
+    const okRating = {
+      scores: { general: 1, sensitive: 0, questionable: 0, explicit: 0 },
+      r18: false
+    }
+    vi.mocked(rateFileNow).mockResolvedValueOnce(okRating).mockResolvedValueOnce(okRating)
+    vi.mocked(embed).mockResolvedValueOnce(vec)
+
+    try {
+      const pngBuf = await sharp({ create: { width: 48, height: 48, channels: 3, background: '#7ec8e3' } }).png().toBuffer()
+      const dataUrl = 'data:image/png;base64,' + pngBuf.toString('base64')
+      script.push(
+        { content: '哼，这还用说嘛' },
+        { tool_calls: [{ id: 'sim-1', type: 'function', function: { name: 'search_similar_image', arguments: '{}' } }] }
+      )
+      const qText = await ask({ conversationId: null, text: '看你今天挺精神的', scope: null, includeR18: false })
+      await answer(qText.conversation.id)
+      const textSys = JSON.stringify(calls.at(-1)!.messages[0])
+      const textTools = calls.at(-1)!.tools
+
+      const qImg = await ask({
+        conversationId: null,
+        text: '帮我找和这张图画风相似的图',
+        scope: null,
+        includeR18: false,
+        attachment: { kind: 'image', name: 'sample.png', mimeType: 'image/png', dataUrl }
+      })
+      const imgReply = await answer(qImg.conversation.id)
+
+      const imgCall = calls.at(-1)!
+      expect(imgCall.tools).toEqual(ASSISTANT_TOOLS)
+      expect(imgCall.tools).toEqual(textTools)
+      expect(JSON.stringify(imgCall.messages[0])).toBe(textSys)
+      expect((imgCall.messages as Array<{ role: string }>).filter((m) => m.role === 'system')).toHaveLength(1)
+      const lastUser = imgCall.messages.at(-1) as { role: string; content: Array<{ type: string; text?: string }> }
+      expect(lastUser.role).toBe('user')
+      expect(lastUser.content[0].type).toBe('image_url')
+      expect(lastUser.content[1].type).toBe('text')
+      expect(lastUser.content[1].text).toContain('<context>')
+      expect(imgReply.images.map((i) => i.name)).toEqual(['粉发猫耳A'])
+      expect(imgReply.how).toContain('画面「与附件相似」')
+    } finally {
+      await pg.query('DELETE FROM image_embedding WHERE image_id = $1', [targetImg.id])
+    }
+  })
+
+  it('双轨采样按心境与纠偏分轨透传，且 Hooks 管线与 terminatesTurn 声明式早停协同工作', async () => {
+    // 1. 双轨采样：日常闲聊用 conversational，认真办事与纠偏思考步用 focused
+    script.push(
+      { content: '哈？你今天嘴怎么这么甜' },
+      { content: '```ts\nconst x = 1\n```' },
+      { content: '找到啦！#99999 给你看看' },
+      { content: '逗你的，图库里其实没有这张。' }
+    )
+    const qCasual = await ask({ conversationId: null, text: '看你今天挺精神的', scope: null, includeR18: false })
+    await answer(qCasual.conversation.id)
+    expect(calls.at(-1)).toMatchObject(CHAT_SAMPLING.conversational)
+
+    const qFocused = await ask({ conversationId: null, text: '帮我写一段 TypeScript 代码', scope: null, includeR18: false })
+    await answer(qFocused.conversation.id)
+    expect(calls.at(-1)).toMatchObject(CHAT_SAMPLING.focused)
+
+    const qRepair = await ask({ conversationId: null, text: '找粉发猫耳图', scope: null, includeR18: false })
+    await answer(qRepair.conversation.id)
+    expect(calls.at(-2)).toMatchObject(CHAT_SAMPLING.conversational)
+    expect(calls.at(-1)).toMatchObject({ ...CHAT_SAMPLING.focused, enableThinking: true })
+
+    // 2. 工具声明式早停：exclude_image / reply_with_followup / search_similar_image
+    expect(
+      ASSISTANT_TOOL_MAP.get('exclude_image')?.terminatesTurn?.({
+        type: 'exclusion',
+        imageIds: [1],
+        text: '记住了，以后检索都不会再带上这张图。',
+        how: '已排除'
+      })
+    ).toEqual({
+      text: '记住了，以后检索都不会再带上这张图。'
+    })
+    expect(ASSISTANT_TOOL_MAP.get('exclude_image')?.terminatesTurn?.({ type: 'none' })).toBeNull()
+    expect(
+      ASSISTANT_TOOL_MAP.get('reply_with_followup')?.terminatesTurn?.({
+        type: 'discussion',
+        text: '收工',
+        suggestion: '下一句'
+      })
+    ).toEqual({
+      text: '收工',
+      dedupNarration: true
+    })
+
+    // 3. 自定义 HarnessHook 管线生命周期：beforeStep -> beforeToolCall -> afterToolCall -> onModelText
+    const trace: string[] = []
+    const customHook: HarnessHook = {
+      beforeStep(ctx) {
+        trace.push(`beforeStep:${ctx.step}`)
+      },
+      beforeToolCall(_ctx, call) {
+        trace.push(`beforeToolCall:${call.toolName}`)
+        if (call.toolName === 'list_tags') {
+          return { content: JSON.stringify({ blocked: true }), status: 'failed', summary: '自定义拦截' }
+        }
+        return null
+      },
+      afterToolCall(_ctx, res) {
+        trace.push(`afterToolCall:${res.toolName}`)
+      },
+      onModelText(_ctx, info) {
+        trace.push(`onModelText:${info.calls.length}`)
+        if (info.calls.length === 0) return { action: 'return', text: `Hook覆写:${info.response}` }
+      }
+    }
+    const fakeConv = {
+      id: 1,
+      title: 'hook',
+      profileVersion: 1,
+      pinned: false,
+      draft: null,
+      createTime: new Date(),
+      updateTime: new Date(),
+      deleteState: 0
+    } as never
+    const fakeUser = {
+      id: 1,
+      conversationId: 1,
+      role: 'USER',
+      content: { text: '查一下', scope: null, includeR18: false },
+      createTime: new Date(),
+      deleteState: 0
+    } as never
+    const env = {
+      userText: '查一下',
+      query: '查一下',
+      hasInputContext: false,
+      tags: [],
+      dirs: undefined,
+      includeOrganized: false,
+      includeR18: false,
+      userMessageId: 1,
+      readReferences: async () => []
+    }
+    const { chatCall } = await import('../../src/main/services/ai/bailianClient')
+    script.push(
+      { tool_calls: [{ id: 'hk1', type: 'function', function: { name: 'list_tags', arguments: '{}' } }] },
+      { content: '原正文' }
+    )
+    const stateRef = { current: createInitialHarnessState(false, false) }
+    const loopRes = await runAgentLoop(fakeConv, [], [], fakeUser, env, stateRef, null, chatCall, undefined, [customHook])
+    expect(loopRes.text).toBe('Hook覆写:原正文')
+    expect(trace).toEqual([
+      'beforeStep:0',
+      'onModelText:1',
+      'beforeToolCall:list_tags',
+      'afterToolCall:list_tags',
+      'beforeStep:1',
+      'onModelText:0'
+    ])
   })
 })

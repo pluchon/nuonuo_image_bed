@@ -336,8 +336,9 @@ describe('诺诺助手', () => {
     // 关键词是“任一”：同义词里有一个对不上也能找到
     expect(reply.how).toBe('搜索了图库：角色「甘雨」，关键词「夜景、晚上」，找到 1 张')
 
-    // 第一次请求：system 打了缓存标记，带着规则、档案和词表；第④层带时间和范围；没有历史
+    // 第一次请求：仅 index 0 为 system 且打缓存标记，规则、档案、词表与少样本固定；第④层以 <context> 挂在末条 user 消息
     const firstMsgs = calls[0].messages as Array<{ role: string; content: unknown }>
+    expect(firstMsgs.filter((m) => m.role === 'system')).toHaveLength(1)
     expect(firstMsgs[0].role).toBe('system')
     const sys = JSON.stringify(firstMsgs[0].content)
     expect(sys).toContain('ephemeral')
@@ -345,29 +346,33 @@ describe('诺诺助手', () => {
     expect(sys).toContain('甘雨')
     // 只用在 R-18 图上的标签不进词表
     expect(sys).not.toContain('只在R18')
-    expect(String(firstMsgs.at(-2)?.content)).toContain('包含 R-18')
-    expect(firstMsgs.at(-1)?.content).toBe('甘雨在晚上的照片')
+    const firstUserTail = String(firstMsgs.at(-1)?.content ?? '')
+    expect(firstUserTail).toContain('<context>')
+    expect(firstUserTail).toContain('包含 R-18')
+    expect(firstUserTail).toContain('甘雨在晚上的照片')
     // 第二次请求：工具结果只给 R-18 的数量，不给名字
     const toolMsg = (calls[1].messages as Array<{ role: string; content: string }>).find((m) => m.role === 'tool')
     expect(toolMsg?.content).toContain('"r18Total":0')
     expect(toolMsg?.content).not.toContain('私房')
     expect(calls[0].tools).toEqual(calls[1].tools)
 
-    // 下一轮：历史保留诺诺实际说的话（不替换为模板文案），最后一条历史打了标记；前缀（含少样本语气示范）与上一轮字节一致
+    // 下一轮：历史保留诺诺实际说的话（不替换为模板文案），最后一条历史打了标记；前缀（含少样本语气示范）与上一轮字节一致，且无中置 system
     script.push({ content: '哼，算你还有点眼光嘛～' })
     await ask({ conversationId: q.conversation.id, text: '谢谢诺诺', scope: null, includeR18: false })
     expect((await answer(q.conversation.id)).cacheUsage).toBeUndefined()
     const third = calls[2].messages as Array<{ role: string; content: unknown }>
     const prefixLen = 1 + PERSONA_FEW_SHOT_MESSAGES.length
     expect(JSON.stringify(third.slice(0, prefixLen))).toBe(JSON.stringify(firstMsgs.slice(0, prefixLen)))
+    expect(third.filter((m) => m.role === 'system')).toHaveLength(1)
     expect(third.map((m) => m.role)).toEqual([
       'system',
       ...PERSONA_FEW_SHOT_MESSAGES.map((m) => m.role),
       'user',
       'assistant',
-      'system',
       'user'
     ])
+    expect(String(third.at(-1)?.content ?? '')).toContain('<context>')
+    expect(String(third.at(-1)?.content ?? '')).toContain('谢谢诺诺')
     const lastHistoryMsg = third[prefixLen + 1]
     expect(JSON.stringify(lastHistoryMsg.content)).toContain('ephemeral')
     expect(JSON.stringify(lastHistoryMsg.content)).toContain('找到一张夜景，「甘雨夜景」。')

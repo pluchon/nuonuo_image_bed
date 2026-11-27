@@ -12,6 +12,22 @@ export const BAILIAN_CONFIG = {
   chatTimeoutMs: 60_000
 } as const
 
+// 对话双轨采样预设：日常闲聊/哄人用高活人感，办事/工具/纠偏步用克制收敛
+export const CHAT_SAMPLING = {
+  conversational: {
+    temperature: 0.78,
+    topP: 0.9,
+    presencePenalty: 0.55,
+    frequencyPenalty: 0.2
+  },
+  focused: {
+    temperature: 0.35,
+    topP: 0.9,
+    presencePenalty: 0.1,
+    frequencyPenalty: 0
+  }
+} as const
+
 // 语义向量：DashScope 原生多模态向量接口（兼容端点的 /models 里没有它），图片和中文查询在同一个空间，输出 1024 维
 export const EMBEDDING_CONFIG = {
   url: 'https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding',

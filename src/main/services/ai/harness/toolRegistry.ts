@@ -20,6 +20,11 @@ export interface ToolExecutionResult {
   outcome?: ToolOutcome
 }
 
+export interface ToolTermination {
+  text: string
+  dedupNarration?: boolean
+}
+
 export interface RegisteredTool {
   name: string
   description: string
@@ -28,6 +33,7 @@ export interface RegisteredTool {
   silent?: boolean
   formatStart?: (args: Record<string, unknown>) => string
   formatDone?: (args: Record<string, unknown>, result: ToolExecutionResult) => string
+  terminatesTurn?: (outcome: ToolOutcome | undefined) => ToolTermination | null
   execute: (args: Record<string, unknown>, env: ToolEnv, state: HarnessState) => Promise<ToolExecutionResult> | ToolExecutionResult
 }
 

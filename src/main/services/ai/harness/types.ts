@@ -5,6 +5,7 @@ import type {
   AiMemoryNotice,
   AiReplyCacheUsage,
   AiSearchScope,
+  AiStreamEvent,
   AiTimelineBlock,
   DirKeyDTO
 } from '@shared/api'
@@ -18,6 +19,8 @@ import type { MatchEvidence } from '../searchFeedback'
 import type { SearchOutcome } from '../search/hybridSearch'
 
 export type CurrentConversation = AiConversationEntity & { lastAt: Date }
+
+export type StreamCallback = (ev: Omit<AiStreamEvent, 'conversationId'>) => void
 
 // 旧版本分别使用过 image 和 attachment，读取时统一为附件列表。
 export interface UserContent {
@@ -120,6 +123,7 @@ export interface ToolEnv {
   previousResults?: PreviousSearchState
   referenceNotes?: string
   referenceImageUrls?: string[]
+  attachedImage?: Extract<StoredAttachment, { kind: 'image' }>
   preferenceIds?: number[]
   shownImages?: Array<{ id: number; name: string | null }>
   signal?: AbortSignal
