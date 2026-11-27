@@ -1,5 +1,37 @@
 // 诺诺助手页消息流、时间线步骤、搜图结果与状态横幅
 @mixin styles {
+  // ===== 回到对话底部 =====
+  &__dock {
+    position: relative;
+  }
+
+  &__to-bottom {
+    position: absolute;
+    right: max(32px, calc(50% - 354px));
+    bottom: calc(100% + 12px);
+    z-index: 15;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    box-sizing: border-box;
+    border-radius: 50%;
+    border: 1px solid var(--look-edge);
+    background: var(--look-pop-bg);
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    box-shadow: var(--ai-menu-shadow);
+    color: var(--a-ink);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+
+    &:hover {
+      border-color: var(--a);
+      color: var(--a);
+    }
+  }
+
   // ===== 消息 =====
   &__scroll {
     scrollbar-gutter: stable;

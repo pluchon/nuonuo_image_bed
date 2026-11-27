@@ -32,6 +32,7 @@
     />
     <ImageViewer />
     <SettingsDialog />
+    <CommandPalette :open="paletteOpen" @close="paletteOpen = false" />
     <AppToast />
   </div>
 </template>

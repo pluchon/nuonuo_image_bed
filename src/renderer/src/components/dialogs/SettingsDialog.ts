@@ -457,6 +457,7 @@ export default defineComponent({
                 kbd('打开大图', ['Enter']),
                 kbd('快速预览', ['空格']),
                 kbd('第一张 / 最后一张', ['Home', 'End']),
+                kbd('命令面板', ['Ctrl', 'K']),
                 kbd('搜索', ['Ctrl', 'F']),
                 kbd('上一张 / 下一张', ['←', '→']),
                 kbd('上一行 / 下一行', ['↑', '↓']),
@@ -471,6 +472,9 @@ export default defineComponent({
                 kbd('大图放大 / 缩小', ['+', '−']),
                 kbd('适应窗口 / 原始大小', ['0', '1']),
                 kbd('切换原始大小', ['双击大图']),
+                kbd('大图复制', ['Ctrl', 'C']),
+                kbd('大图删除', ['Delete']),
+                kbd('大图切 R-18', ['R']),
                 kbd('关闭弹窗', ['Esc'])
               ]
             }

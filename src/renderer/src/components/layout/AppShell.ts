@@ -1,7 +1,8 @@
-import { computed, defineComponent, onBeforeUnmount, onMounted } from 'vue'
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onFileOpDone, pathOfDropped } from '@/api/files'
 import { onRatingR18 } from '@/api/rating'
 import { onSuggested } from '@/api/look'
+import CommandPalette from '@/components/dialogs/CommandPalette.vue'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
 import SettingsDialog from '@/components/dialogs/SettingsDialog.vue'
 import TransferDialog from '@/components/dialogs/TransferDialog.vue'
@@ -30,7 +31,7 @@ function errText(err: unknown): string {
 // 主界面外壳：左侧导航卡片、主区（图库或标签管理）、底栏，以及各种对话框、目录右键菜单和顶部提示条（照原型主画板）
 export default defineComponent({
   name: 'AppShell',
-  components: { SideNav, GalleryView, TagsView, AssistantView, StatusFooter, TransferDialog, FolderMenu, ConfirmDialog, ImageViewer, SettingsDialog, AppToast },
+  components: { SideNav, GalleryView, TagsView, AssistantView, StatusFooter, TransferDialog, FolderMenu, ConfirmDialog, ImageViewer, SettingsDialog, CommandPalette, AppToast },
   setup() {
     const library = useLibraryStore()
     const scan = useScanStore()
@@ -39,6 +40,7 @@ export default defineComponent({
     const viewStore = useViewStore()
     const gallery = useGalleryStore()
     const folders = useFoldersStore()
+    const paletteOpen = ref(false)
 
     // 删除真正执行后有删不掉的（被占用、没权限）：提示原因，刷新列表让它们回来
     const offDone = onFileOpDone((result) => {
@@ -122,11 +124,39 @@ export default defineComponent({
     window.addEventListener('keydown', onFindKey)
     onBeforeUnmount(() => window.removeEventListener('keydown', onFindKey))
 
+    // Ctrl + K：开关轻量命令面板（已有其他模态框打开时不抢占）
+    const onPaletteKey = (e: KeyboardEvent): void => {
+      if (
+        !(e.ctrlKey || e.metaKey) ||
+        e.altKey ||
+        e.shiftKey ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.key.toLowerCase() !== 'k'
+      ) {
+        return
+      }
+      if (paletteOpen.value) {
+        e.preventDefault()
+        e.stopPropagation()
+        paletteOpen.value = false
+        return
+      }
+      if (hasInteractiveModal()) {
+        return
+      }
+      e.preventDefault()
+      e.stopPropagation()
+      paletteOpen.value = true
+    }
+    window.addEventListener('keydown', onPaletteKey, true)
+    onBeforeUnmount(() => window.removeEventListener('keydown', onPaletteKey, true))
+
     onMounted(() => {
       void library.load()
       tags.load().catch((err: unknown) => toast.show(`标签读不出来：${errText(err)}`, 'error'))
       scan.init().catch((err: unknown) => toast.show(`读不到扫描状态：${errText(err)}`, 'error'))
     })
-    return { viewStore, folders, gallery, dangerTitle, dropTitle, onWindowDragOver, onWindowDrop }
+    return { viewStore, folders, gallery, paletteOpen, dangerTitle, dropTitle, onWindowDragOver, onWindowDrop }
   }
 })

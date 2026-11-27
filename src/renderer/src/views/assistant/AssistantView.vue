@@ -94,7 +94,7 @@
       </div>
 
       <template v-else-if="store.ready || store.usingGalleryReferences">
-        <div ref="scroller" class="assistant__scroll nn-thin">
+        <div ref="scroller" class="assistant__scroll nn-thin" @scroll="onThreadScroll">
           <div class="assistant__thread">
             <!-- 新对话：诺诺插画、一句话、四个示例问题 -->
             <div v-if="isEmpty" class="assistant__welcome nn-appear">
@@ -291,6 +291,17 @@
 
         <!-- 输入框（参照 Gemini）：大圆角白底，下面一行是范围、R-18 开关和发送 -->
         <div class="assistant__dock">
+          <Transition name="nn-pop">
+            <button
+              v-if="!stickToBottom && !isEmpty"
+              class="assistant__to-bottom"
+              type="button"
+              aria-label="回到底部"
+              @click="jumpToBottom"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7" /></svg>
+            </button>
+          </Transition>
           <button v-if="showCompact" class="assistant__compact" type="button" :disabled="store.compacting || store.waiting"
             aria-label="精简对话上下文" @mousedown.prevent @click="selectCompact">
             <span class="assistant__compact-ring" :class="{ spinning: store.compacting }" aria-hidden="true"></span>

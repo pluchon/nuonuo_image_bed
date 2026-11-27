@@ -418,7 +418,7 @@ export default defineComponent({
           return
         }
         e.preventDefault()
-        viewer.show(cur)
+        viewer.show(gallery.selected.length === 2 ? undefined : cur)
         return
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault()

@@ -517,27 +517,86 @@ export default defineComponent({
       }
     }
 
-    // 有新消息、开始等待或出错时滚到底
-    const scrollToEnd = async (): Promise<void> => {
-      await nextTick()
+    // 有新消息、开始等待或出错时按吸附状态滚底；用户主动上滚后不强拉回底
+    const BOTTOM_THRESHOLD = 48
+    const stickToBottom = ref(true)
+    let jumpingToBottom = false
+    let jumpTimer: ReturnType<typeof setTimeout> | null = null
+    let lastScrollTop = 0
+
+    const isNearBottom = (el: HTMLElement): boolean =>
+      el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD
+
+    const onThreadScroll = (): void => {
       const el = scroller.value
-      if (el) {
-        el.scrollTop = el.scrollHeight
+      if (!el) return
+      const curTop = el.scrollTop
+      if (jumpingToBottom) {
+        if (isNearBottom(el)) {
+          jumpingToBottom = false
+          if (jumpTimer) {
+            clearTimeout(jumpTimer)
+            jumpTimer = null
+          }
+          stickToBottom.value = true
+        } else if (curTop < lastScrollTop - 2) {
+          jumpingToBottom = false
+          if (jumpTimer) {
+            clearTimeout(jumpTimer)
+            jumpTimer = null
+          }
+          stickToBottom.value = false
+        }
+      } else {
+        stickToBottom.value = isNearBottom(el)
       }
+      lastScrollTop = curTop
     }
-    const scrollIfNearBottom = async (): Promise<void> => {
-      const el = scroller.value
-      if (!el || el.scrollHeight - el.scrollTop - el.clientHeight >= 96) return
+
+    const scrollToEnd = async (force = false): Promise<void> => {
+      if (!force && !stickToBottom.value) return
       await nextTick()
+      const el = scroller.value
+      if (!el || (!force && !stickToBottom.value)) return
       el.scrollTop = el.scrollHeight
+      lastScrollTop = el.scrollTop
     }
+
+    const jumpToBottom = (): void => {
+      const el = scroller.value
+      stickToBottom.value = true
+      if (!el) return
+      const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (reduce) {
+        jumpingToBottom = false
+        el.scrollTop = el.scrollHeight
+        lastScrollTop = el.scrollTop
+        return
+      }
+      jumpingToBottom = true
+      if (jumpTimer) clearTimeout(jumpTimer)
+      jumpTimer = setTimeout(() => {
+        jumpingToBottom = false
+        jumpTimer = null
+        if (scroller.value) {
+          stickToBottom.value = isNearBottom(scroller.value)
+        }
+      }, 650)
+      lastScrollTop = el.scrollTop
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    }
+
     const editQuestion = (m: AiMessageVO): void => {
       editingId.value = m.id
       editedText.value = m.text
     }
     const submitEdit = async (id: number, event?: KeyboardEvent): Promise<void> => {
       if (event?.isComposing) return
-      if (await store.revise(id, editedText.value)) editingId.value = null
+      if (await store.revise(id, editedText.value)) {
+        editingId.value = null
+        stickToBottom.value = true
+        void scrollToEnd(true)
+      }
     }
     const recallQuestion = async (id: number, confirmed = false): Promise<void> => {
       if (!confirmed && (store.draft || store.attachments.length || store.references.length || reading.value)) {
@@ -547,19 +606,62 @@ export default defineComponent({
       pendingRecall.value = null
       cancelRead()
       if (await store.revise(id)) {
-        await scrollToEnd()
+        stickToBottom.value = true
+        await scrollToEnd(true)
         inputRef.value?.focus({ preventScroll: true })
       }
     }
-    watch(() => [store.messages.length, store.waiting, store.failure, store.currentId], scrollToEnd)
-    watch(() => [store.streamingText, store.streamingStatus, store.streamingBlocks.length], scrollIfNearBottom)
+    watch(
+      () => store.currentId,
+      () => {
+        stickToBottom.value = true
+        jumpingToBottom = false
+        if (jumpTimer) {
+          clearTimeout(jumpTimer)
+          jumpTimer = null
+        }
+        void scrollToEnd(true)
+      }
+    )
+    watch(
+      () => store.loadingMessages,
+      (loading) => {
+        if (!loading && stickToBottom.value) {
+          void scrollToEnd(true)
+        }
+      }
+    )
+    watch(
+      () => store.messages.length,
+      (len, prevLen) => {
+        const last = len > (prevLen ?? 0) ? store.messages[len - 1] : undefined
+        if (last?.role === 'user') {
+          stickToBottom.value = true
+          jumpingToBottom = false
+          void scrollToEnd(true)
+          return
+        }
+        if (stickToBottom.value) {
+          void scrollToEnd(false)
+        }
+      }
+    )
+    watch(
+      () => [store.waiting, store.failure, store.streamingText, store.streamingStatus, store.streamingBlocks.length],
+      () => {
+        if (stickToBottom.value) {
+          void scrollToEnd(false)
+        }
+      }
+    )
 
     onMounted(() => {
       document.addEventListener('mousedown', onDocDown)
       window.addEventListener('keydown', onKey)
       void store.refreshResults()
       void store.enter().then(() => {
-        void scrollToEnd()
+        stickToBottom.value = true
+        void scrollToEnd(true)
         inputRef.value?.focus()
       })
     })
@@ -576,6 +678,9 @@ export default defineComponent({
       if (copiedTimer) {
         clearTimeout(copiedTimer)
       }
+      if (jumpTimer) {
+        clearTimeout(jumpTimer)
+      }
     })
 
     return {
@@ -583,6 +688,9 @@ export default defineComponent({
       releaseReference, draggingReference, overReference, dropReference,
       store, previews, previewRevision,
       scroller,
+      stickToBottom,
+      onThreadScroll,
+      jumpToBottom,
       inputRef,
       previewDraft,
       formattedDraft,
