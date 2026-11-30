@@ -203,6 +203,7 @@
     @ok="confirmRestore"
     @cancel="cancelRestore"
   />
+  <DuplicateDialog :open="duplicateOpen" @close="duplicateOpen = false" />
 </template>
 
 <script lang="ts" src="./SettingsDialog.ts"></script>

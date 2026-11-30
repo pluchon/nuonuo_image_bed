@@ -66,6 +66,22 @@
               <button v-for="o in sec.opts" :key="o.value" class="filter-bar__pill" :class="{ 'filter-bar__pill--on': moreOn(sec.key, o.value) }" type="button" @click="toggleMore(sec.key, o.value)">{{ o.label }}</button>
             </div>
           </div>
+          <div class="filter-bar__sec">
+            <span class="filter-bar__sec-title">色调</span>
+            <div class="filter-bar__colors">
+              <button
+                v-for="c in colorOptions"
+                :key="c.key"
+                class="filter-bar__color"
+                :class="[`filter-bar__color--${c.key}`, { 'filter-bar__color--on': moreOn('color', c.key) }]"
+                type="button"
+                :aria-label="c.label"
+                :aria-pressed="moreOn('color', c.key)"
+                :style="{ '--swatch': c.hex }"
+                @click="toggleMore('color', c.key)"
+              />
+            </div>
+          </div>
         </div>
       </Transition>
     </div>

@@ -1,3 +1,4 @@
+import { COLOR_BUCKETS, COLOR_BUCKET_META, type ColorBucket } from '@shared/api'
 import { EMBEDDING_CONFIG } from '../../../../config/cloudConfig'
 import { findTagNamesOf, hasSearchableImage } from '../../../../repositories/aiSearchRepository'
 import { itemsOfImages } from '../../../galleryService'
@@ -41,6 +42,14 @@ function formatSearchStart(args: Record<string, unknown>): string {
   }
   if (typeof args.orientation === 'string' && ORIENTATION_LABEL[args.orientation]) {
     push(ORIENTATION_LABEL[args.orientation])
+  }
+  if (parts.length < 3 && Array.isArray(args.colors)) {
+    for (const c of args.colors) {
+      if (parts.length >= 3) break
+      if (typeof c === 'string' && c in COLOR_BUCKET_META) {
+        push(COLOR_BUCKET_META[c as ColorBucket].label)
+      }
+    }
   }
   if (args.recent === true) push('最近导入')
   if (args.onlyR18 === true) push('R-18')
@@ -238,6 +247,12 @@ export const searchImagesTool = defineTool({
         maxItems: 2,
         items: { type: 'string' },
         description: '提供 semantic 时必填一至两个反例。优先同一类别内最易混淆的特征，不可重复正例或给出相距很远的场景。没有画面描述时填 []。'
+      },
+      colors: {
+        type: 'array',
+        maxItems: 3,
+        items: { type: 'string', enum: [...COLOR_BUCKETS] },
+        description: '可选，画面主色调色桶筛选'
       }
     }
   },
@@ -281,6 +296,7 @@ export const searchImagesTool = defineTool({
       !!spec.visualInclude?.length ||
       !!spec.visualExclude?.length ||
       !!spec.orientation ||
+      !!spec.colors?.length ||
       !!spec.recent ||
       !!spec.untagged ||
       !!spec.onlyR18

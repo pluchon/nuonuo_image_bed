@@ -1,4 +1,5 @@
 // 本地找图路由：问题里的词全都能对上标签、别名、目录名和几个固定说法时，直接在本地查库，不调模型（设计 6.7）
+import type { ColorBucket } from '@shared/api'
 
 // 词典里的一个标签
 export interface DictTag {
@@ -28,6 +29,7 @@ export interface SearchSpec {
   visualInclude?: string[]
   visualExclude?: string[]
   orientation?: 'portrait' | 'landscape' | 'square'
+  colors?: ColorBucket[]
   recent?: boolean
   untagged?: boolean
   onlyR18?: boolean

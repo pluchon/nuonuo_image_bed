@@ -1,7 +1,8 @@
 import { IpcChannel, type AddTagDTO, type CreateTagDTO, type FolderRefDTO, type GalleryQueryDTO, type SaveTagDTO } from '@shared/api'
 import { BizError } from '../common/bizError'
 import type { DataPaths } from '../config/paths'
-import { deleteImages, undoDelete } from '../services/fileOps/fileOpsService'
+import { deleteImageFiles, deleteImages, undoDelete } from '../services/fileOps/fileOpsService'
+import { findDuplicates } from '../services/duplicateService'
 import { createFolder, deleteCategoryFolder, removeSource, renameCategoryFolder } from '../services/fileOps/folderOpsService'
 import { startNativeDrag } from '../services/fileOps/nativeDragService'
 import { copyImages, moveImages, undoTransfer } from '../services/fileOps/transferService'
@@ -75,6 +76,10 @@ export function registerGalleryIpc(paths: DataPaths): void {
     void prioritizeRating(imageId).catch(() => undefined)
     return getImageDetail(imageId)
   })
+  handle(IpcChannel.galleryFindDuplicates, async () => {
+    requireDatabase()
+    return findDuplicates()
+  })
   handle(IpcChannel.fileShowInFolder, async (_event, fileId: number) => {
     requireDatabase()
     await showFileInFolder(fileId)
@@ -138,6 +143,10 @@ export function registerGalleryIpc(paths: DataPaths): void {
   handle(IpcChannel.fileDelete, async (_event, query: GalleryQueryDTO, imageIds: number[]) => {
     requireDatabase()
     return deleteImages(query, imageIds)
+  })
+  handle(IpcChannel.fileDeleteFiles, async (_event, fileIds: number[]) => {
+    requireDatabase()
+    return deleteImageFiles(fileIds)
   })
   handle(IpcChannel.fileUndoDelete, async (_event, batchId: number) => {
     requireDatabase()

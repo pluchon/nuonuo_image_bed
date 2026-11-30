@@ -470,7 +470,8 @@ async function ensureImage(hash: string, abs: string, file: WalkedFile, data: Bu
   const needThumb = existsSync(thumbPath) ? null : thumbPath
   const info = await analyzeImage(abs, file.format, needThumb, data)
   const thumbReady = needThumb === null || info.thumbnail ? THUMB_READY : THUMB_FAILED
-  const analysis = { width: info.width, height: info.height, exif: info.exif, takenAt: info.takenAt, thumbReady }
+  const dominantColors = info.dominantColors.length > 0 ? info.dominantColors : null
+  const analysis = { width: info.width, height: info.height, exif: info.exif, takenAt: info.takenAt, thumbReady, dominantColors }
   if (existing) {
     await updateImageAnalysis(existing.id, analysis)
     return existing

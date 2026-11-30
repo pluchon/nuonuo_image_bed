@@ -180,7 +180,8 @@ export function matchMore(item: GalleryItemVO, more: MoreFilterDTO | undefined, 
         return now.getTime() - taken.getTime() <= 30 * 24 * 3600 * 1000
       }
       return taken.getFullYear() === now.getFullYear() - (v === 'ly' ? 1 : 0)
-    }
+    },
+    color: (v) => Boolean(item.dominantColors?.includes(v))
   }
   return (Object.keys(tests) as Array<keyof MoreFilterDTO>).every((k) => {
     const picked = more[k] as Array<never> | undefined
@@ -267,7 +268,8 @@ function toItem(row: GalleryRow, offline: Set<number>): GalleryItemVO {
     isR18: row.isR18,
     tagged: row.tagged,
     importedAt: row.createTime.toISOString(),
-    takenAt: row.takenAt ? row.takenAt.toISOString() : null
+    takenAt: row.takenAt ? row.takenAt.toISOString() : null,
+    ...(row.dominantColors && row.dominantColors.length > 0 ? { dominantColors: row.dominantColors } : {})
   }
 }
 

@@ -86,8 +86,9 @@ const emptyCredentials = (): Record<AiCredentialKey, string> => ({ dashscopeApiK
 
 // 设置弹窗（照原型 setDlg）：900×620 磨砂玻璃，左侧分类、右侧分组卡片
 import AiPolicySettings from './AiPolicySettings.vue'
+import DuplicateDialog from './DuplicateDialog.vue'
 export default defineComponent({
-  components: { AiPolicySettings, ConfirmDialog },
+  components: { AiPolicySettings, ConfirmDialog, DuplicateDialog },
   name: 'SettingsDialog',
   setup() {
     const settings = useSettingsStore()
@@ -101,6 +102,7 @@ export default defineComponent({
     const busy = ref(false)
     const restoreAsk = ref<RestoreBackupDTO | null>(null)
     const restoreBusy = ref(false)
+    const duplicateOpen = ref(false)
     const credentialStatus = ref<AiCredentialStatus | null>(null)
     const credentialDraft = ref(emptyCredentials())
     const queuedCredentials = new Map<AiCredentialKey, AiCredentialPatch>()
@@ -426,6 +428,15 @@ export default defineComponent({
                   label: '缩略图缓存',
                   value: info.value ? formatBytes(info.value.cacheBytes) : '…',
                   ...(info.value && info.value.cacheBytes > 0 ? { btn: '清理', run: () => void onClean() } : {})
+                },
+                {
+                  type: 'value',
+                  label: '重复图片',
+                  value: '',
+                  btn: '检查…',
+                  run: () => {
+                    duplicateOpen.value = true
+                  }
                 }
               ]
             },
@@ -510,7 +521,7 @@ export default defineComponent({
     }
 
     const onKey = (e: KeyboardEvent): void => {
-      if (restoreAsk.value) {
+      if (restoreAsk.value || duplicateOpen.value) {
         return
       }
       if (settings.dialogOpen && e.key === 'Escape') {
@@ -530,6 +541,7 @@ export default defineComponent({
           if (settings.tab === 'ai' && !credentialStatus.value) void loadCredentials()
           setTimeout(() => closeRef.value?.focus())
         } else {
+          duplicateOpen.value = false
           persistCredentials()
         }
       }
@@ -577,6 +589,7 @@ export default defineComponent({
       busy,
       restoreAsk,
       restoreBusy,
+      duplicateOpen,
       cancelRestore,
       confirmRestore,
       credentialStatus,

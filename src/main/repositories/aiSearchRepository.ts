@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import type { ColorBucket } from '@shared/api'
 import { getDatabase } from '../db/client'
 import { col, likeEscape } from '../db/sqlUtil'
 import { aiJob, image, imageEmbedding, imageFile, imageTag, libraryRoot, tag, tagAlias } from '../db/schema'
@@ -16,6 +17,7 @@ export interface AiSearchFilter {
   // 关键词已转小写。每个条件都要匹配，同一条件内的同义词可以互换。
   keywordGroups: string[][]
   orientation?: 'portrait' | 'landscape' | 'square'
+  colors?: ColorBucket[]
   // 只要最近这么多天导入的
   recentDays?: number
   // 只要还没打标签的
@@ -227,6 +229,9 @@ function candidateConditions(f: CandidateFilter, r18: boolean): Array<SQL | unde
   }
   if (f.orientation) {
     conds.push(orientationOf(f.orientation))
+  }
+  if (f.colors && f.colors.length > 0) {
+    conds.push(sql`${image.dominantColors} ?| array[${sql.join(f.colors.map((c) => sql`${c}`), sql`, `)}]::text[]`)
   }
   if (f.recentDays !== undefined) {
     conds.push(sql`${image.createTime} >= now() - make_interval(days => ${f.recentDays})`)

@@ -269,6 +269,41 @@
     gap: 6px;
   }
 
+  &__colors {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  &__color {
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 50%;
+    border: 1px solid transparent;
+    background: var(--swatch);
+    cursor: pointer;
+
+    &--white {
+      border-color: rgba(120, 110, 140, 0.35);
+    }
+
+    &--dark {
+      :root.dark & {
+        border-color: rgba(255, 255, 255, 0.28);
+      }
+    }
+
+    &:hover {
+      scale: 1.1;
+    }
+
+    &--on {
+      box-shadow: 0 0 0 2px var(--c-surface), 0 0 0 4px var(--a);
+    }
+  }
+
   &__pill {
     height: 26px;
     padding: 0 10px;

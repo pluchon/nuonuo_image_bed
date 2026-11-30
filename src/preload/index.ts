@@ -20,6 +20,7 @@ import {
   type AiReferencePreview,
   type AppSettings,
   type DbBootState,
+  type DuplicateScanVO,
   type FolderNodeVO,
   type GalleryListVO,
   type GalleryQueryDTO,
@@ -91,6 +92,7 @@ const api = {
   gallery: {
     list: (query: GalleryQueryDTO): Promise<ApiResponse<GalleryListVO>> => ipcRenderer.invoke(IpcChannel.galleryList, query),
     detail: (imageId: number): Promise<ApiResponse<ImageDetailVO>> => ipcRenderer.invoke(IpcChannel.galleryDetail, imageId),
+    findDuplicates: (): Promise<ApiResponse<DuplicateScanVO>> => ipcRenderer.invoke(IpcChannel.galleryFindDuplicates),
     showInFolder: (fileId: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.fileShowInFolder, fileId),
     open: (fileId: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.fileOpen, fileId),
     untaggedDirs: (): Promise<ApiResponse<DirCountVO[]>> => ipcRenderer.invoke(IpcChannel.galleryUntaggedDirs)
@@ -114,6 +116,8 @@ const api = {
     startDrag: (fileIds: number[], hash: string): Promise<ApiResponse<number>> => ipcRenderer.invoke(IpcChannel.fileStartDrag, fileIds, hash),
     remove: (query: GalleryQueryDTO, imageIds: number[]): Promise<ApiResponse<DeleteResultVO>> =>
       ipcRenderer.invoke(IpcChannel.fileDelete, query, imageIds),
+    deleteFiles: (fileIds: number[]): Promise<ApiResponse<DeleteResultVO>> =>
+      ipcRenderer.invoke(IpcChannel.fileDeleteFiles, fileIds),
     undoDelete: (batchId: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.fileUndoDelete, batchId),
     transferRoots: (): Promise<ApiResponse<TransferRootsVO>> => ipcRenderer.invoke(IpcChannel.fileTransferRoots),
     move: (query: GalleryQueryDTO, imageIds: number[], target: string): Promise<ApiResponse<TransferResultVO>> =>

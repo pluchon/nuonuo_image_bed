@@ -1,3 +1,4 @@
+import { COLOR_BUCKETS, COLOR_BUCKET_META, type ColorBucket } from '@shared/api'
 import { BAILIAN_CONFIG, EMBEDDING_CONFIG, readCloudCredentials } from '../../../config/cloudConfig'
 import { getLogger } from '../../../common/logger'
 import { getCachedDictionary, setCachedDictionary } from '../../../common/readCache'
@@ -164,6 +165,19 @@ export function specFromArgs(args: Record<string, unknown>, tags: DictTag[], que
     spec.untagged = true
     conds.push(['状态', '还没打标签'])
   }
+  if (Array.isArray(args.colors)) {
+    const valid = new Set<string>(COLOR_BUCKETS)
+    const colors = [...new Set(
+      args.colors
+        .filter((c): c is string => typeof c === 'string')
+        .map((c) => c.trim().toLowerCase())
+        .filter((c): c is ColorBucket => valid.has(c))
+    )].slice(0, 3)
+    if (colors.length > 0) {
+      spec.colors = colors
+      conds.push(['色调', colors.map((c) => COLOR_BUCKET_META[c].label).join('、')])
+    }
+  }
   return { spec, conds }
 }
 
@@ -258,6 +272,7 @@ export async function runSearch(
     tagGroups: spec.tagGroups,
     keywordGroups: [...requiredGroups, ...spec.keywordGroups],
     orientation: spec.orientation,
+    ...(spec.colors?.length ? { colors: spec.colors } : {}),
     recentDays: spec.recent ? RECENT_DAYS : undefined,
     untagged: spec.untagged,
     dirs,
@@ -268,7 +283,7 @@ export async function runSearch(
   const hasVisualFilter = visualInclude.length > 0 || visualExclude.length > 0
   const hasKeywordFilter = spec.keywordGroups.length > 0
   const hasHardFilter =
-    base.tagGroups.length > 0 || requiredGroups.length > 0 || !!base.orientation || !!base.recentDays || !!base.untagged
+    base.tagGroups.length > 0 || requiredGroups.length > 0 || !!base.orientation || !!base.recentDays || !!base.untagged || !!spec.colors?.length
   const hasLiteral = Boolean(spec.onlyR18) || hasHardFilter || hasKeywordFilter || (!semantic && !hasVisualFilter)
 
   const preferredTagGroups = base.keywordGroups.map((words) =>
