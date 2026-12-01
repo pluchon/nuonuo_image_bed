@@ -160,14 +160,15 @@
                       class="assistant__pic"
                       :class="{ 'assistant__pic--on': picked === pickKey(m.id, p.imageId) }"
                       type="button"
+                      :data-image-id="p.imageId"
                       :style="{ width: `${picWidth(p)}px` }"
                       :aria-label="p.isR18 ? `${p.name}，R-18，双击查看` : p.name"
                       :aria-pressed="picked === pickKey(m.id, p.imageId)"
                       draggable="true"
                       @click="pick(m.id, p.imageId)"
-                      @dblclick="openViewer(m.images, p.imageId)"
+                      @dblclick="openViewer(m.images, p.imageId, $event)"
                       @dragend="releaseReference"
-                      @keydown.enter.prevent="openViewer(m.images, p.imageId)"
+                      @keydown.enter.prevent="openViewer(m.images, p.imageId, $event)"
                       @dragstart="dragOut($event, m, p)"
                     >
                       <img

@@ -11,6 +11,7 @@ import { useToastStore } from '@/stores/toast'
 import { useViewStore } from '@/stores/view'
 import { compareFitScales, comparePaneSize, useViewerStore } from '@/stores/viewer'
 import { actualZoom, canShowOriginal, clampZoom, fitScale, WHEEL_STEP, ZOOM_STEP } from '@/utils/viewerMath'
+import { computeViewerFlip, findThumbnailRect, prefersReducedMotion, type RectBox } from '@/utils/viewerMotion'
 
 // 标题最多显示几个字
 const TITLE_MAX = 15
@@ -111,6 +112,108 @@ export default defineComponent({
     // 助手结果列表删除时跟踪待移除的 imageId
     const pendingListDeleteId = ref<number | null>(null)
     let r18Busy = false
+    let activeAnim: Animation | null = null
+
+    const cancelActiveAnim = (): void => {
+      if (activeAnim) {
+        activeAnim.cancel()
+        activeAnim = null
+      }
+    }
+
+    const runFrameAnim = (
+      frame: HTMLElement,
+      keyframes: Keyframe[],
+      options: KeyframeAnimationOptions
+    ): void => {
+      cancelActiveAnim()
+      if (typeof frame.animate !== 'function') {
+        return
+      }
+      frame.style.willChange = 'transform'
+      const anim = frame.animate(keyframes, options)
+      activeAnim = anim
+      const cleanup = (): void => {
+        if (activeAnim === anim) {
+          activeAnim = null
+          frame.style.willChange = ''
+        }
+      }
+      anim.onfinish = cleanup
+      anim.oncancel = cleanup
+    }
+
+    const measureFrameRect = (frame: HTMLElement): RectBox => {
+      const r = frame.getBoundingClientRect()
+      return { left: r.left, top: r.top, width: r.width, height: r.height }
+    }
+
+    // 仅单参数 (el)：让 Vue 依据外层遮罩的 CSS opacity transitionend 收尾
+    const onDialogEnter = (el: Element): void => {
+      if (prefersReducedMotion()) {
+        cancelActiveAnim()
+        return
+      }
+      const frame = el.querySelector<HTMLElement>('.viewer__frame')
+      cancelActiveAnim()
+      if (!frame) return
+      const isSingle = !comparing.value && !viewer.attachment
+      const origin = isSingle ? (viewer.originRect ?? findThumbnailRect(viewer.currentId)) : null
+      const flip = isSingle ? computeViewerFlip(origin, measureFrameRect(frame)) : { dx: 0, dy: 0, scale: 1, valid: false }
+      if (flip.valid) {
+        runFrameAnim(
+          frame,
+          [
+            { transform: `translate3d(${flip.dx}px, ${flip.dy}px, 0) scale(${flip.scale})` },
+            { transform: 'translate3d(0, 0, 0) scale(1)' }
+          ],
+          { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        )
+        return
+      }
+      runFrameAnim(
+        frame,
+        [
+          { transform: 'translate3d(0, 8px, 0) scale(0.97)' },
+          { transform: 'translate3d(0, 0, 0) scale(1)' }
+        ],
+        { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+      )
+    }
+
+    const onDialogLeave = (el: Element): void => {
+      if (prefersReducedMotion()) {
+        cancelActiveAnim()
+        return
+      }
+      const frame = el.querySelector<HTMLElement>('.viewer__frame')
+      cancelActiveAnim()
+      if (!frame) return
+      const origin =
+        viewer.lastClosedMode === 'single' && viewer.lastClosedId !== null
+          ? findThumbnailRect(viewer.lastClosedId)
+          : null
+      const flip = computeViewerFlip(origin, measureFrameRect(frame))
+      if (flip.valid) {
+        runFrameAnim(
+          frame,
+          [
+            { transform: 'translate3d(0, 0, 0) scale(1)' },
+            { transform: `translate3d(${flip.dx}px, ${flip.dy}px, 0) scale(${flip.scale})` }
+          ],
+          { duration: 180, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' }
+        )
+        return
+      }
+      runFrameAnim(
+        frame,
+        [
+          { transform: 'translate3d(0, 0, 0) scale(1)' },
+          { transform: 'translate3d(0, 8px, 0) scale(0.97)' }
+        ],
+        { duration: 160, easing: 'cubic-bezier(0.4, 0, 0.2, 1)', fill: 'forwards' }
+      )
+    }
 
     const item = computed(() => viewer.currentItem)
     const compareItems = computed(() => viewer.compareItems)
@@ -578,6 +681,7 @@ export default defineComponent({
 
     onMounted(() => window.addEventListener('keydown', onKey, true))
     onBeforeUnmount(() => {
+      cancelActiveAnim()
       window.removeEventListener('keydown', onKey, true)
       onMouseUp()
       observer?.disconnect()
@@ -624,7 +728,9 @@ export default defineComponent({
       onOpenDefault,
       deleteTarget,
       onConfirmListDelete,
-      onCancelListDelete
+      onCancelListDelete,
+      onDialogEnter,
+      onDialogLeave
     }
   }
 })

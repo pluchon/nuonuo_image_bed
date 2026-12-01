@@ -3,17 +3,17 @@
   height: 36px;
   border-radius: 999px;
   border: 1.5px solid var(--a);
-  background: var(--look-chip-bg);
+  background: var(--look-field-bg);
   color: var(--a-ink);
   font: inherit;
   font-weight: 700;
   cursor: pointer;
   transition: background-color 150ms ease;
 
-  &:hover:not(:disabled) { background: color-mix(in srgb, var(--look-chip-bg) 93%, black); }
+  &:hover:not(:disabled) { background: var(--look-field-hover-bg); }
   &--main {
-    background: color-mix(in srgb, var(--a) 22%, transparent);
-    &:hover:not(:disabled) { background: color-mix(in srgb, var(--a) 30%, transparent); }
+    background: var(--a-soft);
+    &:hover:not(:disabled) { background: color-mix(in srgb, var(--a-soft) 86%, var(--a)); }
   }
   &:disabled { opacity: 0.45; cursor: default; }
 }

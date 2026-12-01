@@ -21,7 +21,6 @@
   align-items: center;
   justify-content: center;
   background: color-mix(in srgb, var(--a) 8%, transparent);
-  backdrop-filter: blur(2px);
 
   &__card {
     width: 900px;

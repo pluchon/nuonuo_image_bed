@@ -1,4 +1,4 @@
-import { computed, defineComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
   COLOR_BUCKETS,
   COLOR_BUCKET_META,
@@ -128,6 +128,30 @@ export default defineComponent({
       if (timer) clearTimeout(timer)
       draft.value = ''
       open.value = null
+    })
+    watch(open, async (key) => {
+      if (!key) return
+      await nextTick()
+      if (open.value !== key) return
+      const bar = searchInput.value?.closest('.filter-bar')
+      const pop = bar?.querySelector<HTMLElement>(`[data-dd="${key}"] .filter-bar__pop`)
+      if (!pop) return
+      pop.style.removeProperty('--pop-shift')
+      pop.style.removeProperty('--arrow-shift')
+      const rect = pop.getBoundingClientRect()
+      const margin = 10
+      let shift = 0
+      if (rect.left < margin) {
+        shift = margin - rect.left
+      } else if (rect.right > window.innerWidth - margin) {
+        shift = window.innerWidth - margin - rect.right
+      }
+      if (shift !== 0) {
+        const maxArrow = Math.max(0, rect.width / 2 - 18)
+        const arrowShift = Math.max(-maxArrow, Math.min(maxArrow, -shift))
+        pop.style.setProperty('--pop-shift', `${shift}px`)
+        pop.style.setProperty('--arrow-shift', `${arrowShift}px`)
+      }
     })
 
     const isCategory = computed(() => viewStore.view === 'dir' && viewStore.dir?.kind === 'category')

@@ -10,6 +10,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useViewerStore } from '@/stores/viewer'
 import { useViewStore } from '@/stores/view'
 import { useSuggestStore } from '@/stores/suggest'
+import { findThumbnailRect, rectOfElement } from '@/utils/viewerMotion'
 import {
   binarySearchVisibleRows,
   computeVirtualRows,
@@ -308,6 +309,11 @@ export default defineComponent({
       }
     }
 
+    const onTileDblClick = (e: MouseEvent, id: number): void => {
+      const img = (e.currentTarget as HTMLElement | null)?.querySelector('.tile__img') ?? null
+      viewer.show(id, rectOfElement(img))
+    }
+
     // Ctrl + 滚轮换档：往上滚变大、往下滚变小
     const onWheel = (e: WheelEvent): void => {
       if (!e.ctrlKey) {
@@ -418,7 +424,8 @@ export default defineComponent({
           return
         }
         e.preventDefault()
-        viewer.show(gallery.selected.length === 2 ? undefined : cur)
+        const compare = gallery.selected.length === 2
+        viewer.show(compare ? undefined : cur, compare ? null : findThumbnailRect(cur))
         return
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault()
@@ -515,6 +522,7 @@ export default defineComponent({
       masked,
       thumbUrl,
       onTileClick,
+      onTileDblClick,
       onTileDown,
       onGridMove,
       onDragStart,

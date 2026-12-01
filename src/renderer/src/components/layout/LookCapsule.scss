@@ -59,15 +59,14 @@
   &__card {
     position: absolute;
     z-index: 30;
-    left: -14px;
+    left: 0;
     bottom: 40px;
     width: 328px;
+    max-width: calc(100vw - 28px);
     box-sizing: border-box;
     padding: 5px;
     border-radius: 22px;
     background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c-b-F6CDD8) 52%, transparent) 0 8px, color-mix(in srgb, var(--a-soft) 52%, transparent) 8px 16px);
-    backdrop-filter: var(--look-pop-blur);
-    -webkit-backdrop-filter: var(--look-pop-blur);
     box-shadow: 0 24px 48px -24px rgba(var(--sh), 0.65);
     color: var(--c-i-3B3047);
   }

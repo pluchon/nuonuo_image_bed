@@ -57,7 +57,7 @@
               :draggable="!item(t.id).missing && !item(t.id).offline"
               @mousedown="onTileDown"
               @click="onTileClick($event, t.id)"
-              @dblclick="viewer.show(t.id)"
+              @dblclick="onTileDblClick($event, t.id)"
               @dragstart="onDragStart($event, t.id)"
               @dragend="gallery.endDrag()"
             >

@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import type { GalleryItemVO } from '@shared/api'
 import { fitScale } from '../utils/viewerMath'
+import type { RectBox } from '../utils/viewerMotion'
 import { useGalleryStore } from './gallery'
 
 // 对比舞台中间分隔线宽度（px）
@@ -65,7 +66,12 @@ export const useViewerStore = defineStore('viewer', {
     list: null as GalleryItemVO[] | null,
     current: null as number | null,
     // 双图并排对比时的两张图片 id；为空表示单图或附件
-    compareIds: null as [number, number] | null
+    compareIds: null as [number, number] | null,
+    // 打开大图时的缩略图起点位置（单图自然运镜用）
+    originRect: null as RectBox | null,
+    // 关闭瞬间记录模式与图片 id（供退场飞回动画查找缩略图坐标）
+    lastClosedId: null as number | null,
+    lastClosedMode: 'single' as 'single' | 'compare' | 'attachment'
   }),
   getters: {
     comparing: (s): boolean => Boolean(s.compareIds),
@@ -93,7 +99,7 @@ export const useViewerStore = defineStore('viewer', {
   },
   actions: {
     // 打开：未传 id 且正好选中 2 张时进入并排对比；传了 id 就先单选它；没有选中的图就不开
-    show(imageId?: number): void {
+    show(imageId?: number, originRect?: RectBox | null): void {
       this.attachment = null
       const gallery = useGalleryStore()
       this.list = null
@@ -102,6 +108,7 @@ export const useViewerStore = defineStore('viewer', {
         const [a, b] = gallery.selected
         if (a !== b && gallery.items.some((i) => i.imageId === a) && gallery.items.some((i) => i.imageId === b)) {
           this.compareIds = [a, b]
+          this.originRect = null
           this.open = true
           this.seq++
           return
@@ -114,11 +121,12 @@ export const useViewerStore = defineStore('viewer', {
       if (gallery.primary === null || !gallery.items.some((i) => i.imageId === gallery.primary)) {
         return
       }
+      this.originRect = originRect ?? null
       this.open = true
       this.seq++
     },
     // 在一组给定的图里打开某一张（诺诺回复的结果图）
-    showList(items: GalleryItemVO[], imageId: number): void {
+    showList(items: GalleryItemVO[], imageId: number, originRect?: RectBox | null): void {
       if (!items.some((i) => i.imageId === imageId)) {
         return
       }
@@ -126,6 +134,7 @@ export const useViewerStore = defineStore('viewer', {
       this.compareIds = null
       this.list = items
       this.current = imageId
+      this.originRect = originRect ?? null
       this.open = true
       this.seq++
     },
@@ -133,11 +142,15 @@ export const useViewerStore = defineStore('viewer', {
       this.list = null
       this.current = null
       this.compareIds = null
+      this.originRect = null
       this.attachment = { name: name || '图片', dataUrl, preview }
       this.open = true
       this.seq++
     },
     close(): void {
+      this.lastClosedMode = this.compareIds ? 'compare' : this.attachment ? 'attachment' : 'single'
+      this.lastClosedId = this.lastClosedMode === 'single' ? this.currentId : null
+      this.originRect = null
       this.attachment = null
       this.open = false
       this.list = null

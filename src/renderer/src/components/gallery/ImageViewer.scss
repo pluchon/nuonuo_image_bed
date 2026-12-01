@@ -330,6 +330,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   &__group {
@@ -396,4 +398,18 @@
     font-size: 12px;
     cursor: pointer;
   }
+}
+
+.viewer-dlg-enter-active {
+  transition: opacity 0.28s ease;
+}
+
+.viewer-dlg-leave-active {
+  transition: opacity 0.18s ease;
+  pointer-events: none;
+}
+
+.viewer-dlg-enter-from,
+.viewer-dlg-leave-to {
+  opacity: 0;
 }

@@ -1,5 +1,5 @@
 <template>
-  <Transition name="nn-dlg">
+  <Transition name="viewer-dlg" @enter="onDialogEnter" @leave="onDialogLeave">
     <div
       v-if="viewer.open && (item || viewer.attachment || comparing)"
       class="viewer"

@@ -24,6 +24,7 @@ import { hasInteractiveModal } from '@/components/dialogs/modal'
 import { hasMarkdown, insideCodeFence } from './markdown'
 import { isMarkdownFile, readAttachment, readClipboardImage } from './readAttachment'
 import { actionIconPath, splitActionSummary, visibleTimelineBlocks } from '@/utils/actionDisplay'
+import { rectOfElement } from '@/utils/viewerMotion'
 
 // 结果图的高度和宽度范围（宽度按原图比例）
 const PIC_H = 132
@@ -455,9 +456,10 @@ export default defineComponent({
       startNativeDrag([p.fileId], p.hash).catch((err: unknown) => toast.show(err instanceof Error ? err.message : String(err), 'error'))
     }
     // 双击打开大图，只在这次回复的结果里切换
-    const openViewer = (images: GalleryItemVO[], imageId: number): void => {
+    const openViewer = (images: GalleryItemVO[], imageId: number, event?: Event): void => {
       // 查看器会预读相邻原图，只有明确打开的受保护图片才能进入这个列表。
-      viewer.showList(images.filter((p) => !p.isR18 || p.imageId === imageId), imageId)
+      const rect = rectOfElement((event?.currentTarget as Element | null) ?? null)
+      viewer.showList(images.filter((p) => !p.isR18 || p.imageId === imageId), imageId, rect)
     }
     // 选中的那张图
     const pickedItem = (): GalleryItemVO | null => {

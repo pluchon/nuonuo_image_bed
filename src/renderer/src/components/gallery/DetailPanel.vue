@@ -17,7 +17,7 @@
         <div v-if="look.isActive(detail.imageId)" class="detail-panel__loading" role="status" aria-label="重新识别中">
           <span class="detail-panel__spinner" />
         </div>
-        <button class="detail-panel__zoom" type="button" aria-label="查看大图" @click="viewer.show()"></button>
+        <button class="detail-panel__zoom" type="button" aria-label="查看大图" @click="onZoomClick"></button>
         <button
           class="detail-panel__del"
           type="button"
