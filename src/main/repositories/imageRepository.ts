@@ -33,7 +33,7 @@ export async function insertImageOrGet(row: NewImage): Promise<ImageEntity> {
 // 更新图片的解析结果（尺寸、拍摄信息、缩略图状态），逻辑删除的一并恢复
 export async function updateImageAnalysis(
   id: number,
-  patch: Pick<NewImage, 'width' | 'height' | 'exif' | 'takenAt' | 'thumbReady'>
+  patch: Pick<NewImage, 'width' | 'height' | 'exif' | 'takenAt' | 'thumbReady' | 'dominantColors'>
 ): Promise<void> {
   const { db } = getDatabase()
   await db

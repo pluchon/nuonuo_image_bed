@@ -46,7 +46,9 @@ const {
   searchCacheKey
 } = await import('../../src/main/repositories/aiSearchCacheRepository')
 const { backfillMemoryEmbeddings } = await import('../../src/main/services/ai/embeddingService')
-const { relevantMemories } = await import('../../src/main/services/ai/memoryRetrieval')
+const { relevantMemories, shouldQueryMemoryVector } = await import('../../src/main/services/ai/memoryRetrieval')
+const { CHAT_SAMPLING } = await import('../../src/main/config/cloudConfig')
+const { chatCall, getBailianClient } = await import('../../src/main/services/ai/bailianClient')
 
 describe('Phase B Part 2: exclusion, draft, compaction, pgvector memory, search cache', () => {
   let dir: string
@@ -142,6 +144,14 @@ describe('Phase B Part 2: exclusion, draft, compaction, pgvector memory, search 
     expect(semanticRes[0]?.content).toBe('喜欢蔚蓝海岸风景')
     expect(embed).toHaveBeenCalledTimes(1)
 
+    // 3b. 同句命中查询向量 LRU 缓存不重复调 embed；短寒暄跳过云端向量召回
+    const cachedSemanticRes = await relevantMemories('海边')
+    expect(cachedSemanticRes[0]?.content).toBe('喜欢蔚蓝海岸风景')
+    expect(embed).toHaveBeenCalledTimes(1)
+    await relevantMemories('晚安喵~')
+    await relevantMemories('谢谢诺诺')
+    expect(embed).toHaveBeenCalledTimes(1)
+
     // 4. 查询向量失败时无缝降级回二元组重合度
     const fallbackRes = await relevantMemories('积雪失败测试')
     expect(fallbackRes[0]?.content).toBe('不喜欢冬景积雪')
@@ -234,6 +244,46 @@ describe('Phase B Part 2: exclusion, draft, compaction, pgvector memory, search 
       ])
     } finally {
       await pg.exec("DELETE FROM ai_memory; DELETE FROM ai_profile; DELETE FROM category_proposal; DELETE FROM ai_workflow WHERE kind = 'DREAM';")
+    }
+  })
+
+  it('shouldQueryMemoryVector 跳过短寒暄与纯语气词，放行实体与偏好句', () => {
+    for (const chatter of ['', '  ', '...', '123', '你好', '早安', '晚安喵~', '谢谢诺诺', '最喜欢你了', '臭杂鱼', '在吗']) {
+      expect(shouldQueryMemoryVector(chatter)).toBe(false)
+    }
+    for (const meaningful of ['海边', '帮我找甘雨的图', '记得我喜欢吃南瓜吗', '以后只看竖图']) {
+      expect(shouldQueryMemoryVector(meaningful)).toBe(true)
+    }
+  })
+
+  it('chatCall 默认使用 CHAT_SAMPLING.conversational，且显式传入 focused 时准确透传 frequency_penalty', async () => {
+    const completions = getBailianClient().chat.completions
+    const spy = vi.spyOn(completions, 'create').mockResolvedValue({
+      choices: [{ message: { role: 'assistant', content: '行吧', refusal: null }, finish_reason: 'stop', index: 0 }],
+      usage: { prompt_tokens: 10, completion_tokens: 2 }
+    } as never)
+    try {
+      await chatCall({ kind: 'chat', model: 'deepseek-v4.1-flash-1017', messages: [{ role: 'user', content: '在吗' }] })
+      const defaultBody = spy.mock.calls[0][0] as unknown as Record<string, unknown>
+      expect(defaultBody.temperature).toBe(CHAT_SAMPLING.conversational.temperature)
+      expect(defaultBody.top_p).toBe(CHAT_SAMPLING.conversational.topP)
+      expect(defaultBody.presence_penalty).toBe(CHAT_SAMPLING.conversational.presencePenalty)
+      expect(defaultBody.frequency_penalty).toBe(CHAT_SAMPLING.conversational.frequencyPenalty)
+
+      await chatCall({
+        kind: 'chat',
+        model: 'deepseek-v4.1-flash-1017',
+        messages: [{ role: 'user', content: '写代码' }],
+        enableThinking: true,
+        ...CHAT_SAMPLING.focused
+      })
+      const focusedBody = spy.mock.calls[1][0] as unknown as Record<string, unknown>
+      expect(focusedBody.temperature).toBe(CHAT_SAMPLING.focused.temperature)
+      expect(focusedBody.top_p).toBe(CHAT_SAMPLING.focused.topP)
+      expect(focusedBody.presence_penalty).toBe(CHAT_SAMPLING.focused.presencePenalty)
+      expect(focusedBody.frequency_penalty).toBe(CHAT_SAMPLING.focused.frequencyPenalty)
+    } finally {
+      spy.mockRestore()
     }
   })
 })

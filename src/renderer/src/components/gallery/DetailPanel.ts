@@ -9,6 +9,7 @@ import { useToastStore } from '@/stores/toast'
 import { useTransferStore } from '@/stores/transfer'
 import { useViewerStore } from '@/stores/viewer'
 import { useViewStore } from '@/stores/view'
+import { rectOfElement } from '@/utils/viewerMotion'
 import BatchPanel from './BatchPanel.vue'
 import TagEditor from './TagEditor.vue'
 import AiSuggestCard from './AiSuggestCard.vue'
@@ -188,6 +189,11 @@ export default defineComponent({
       }
     }
 
+    const onZoomClick = (e: MouseEvent): void => {
+      const preview = (e.currentTarget as HTMLElement | null)?.closest('.detail-panel__preview') ?? null
+      viewer.show(undefined, rectOfElement(preview))
+    }
+
     // 在“AI 建议”视图里才显示建议卡
     const aiView = computed(() => viewStore.page === 'gallery' && viewStore.view === 'ai')
 
@@ -271,6 +277,7 @@ export default defineComponent({
       onNameCancel,
       onShowInFolder,
       onOpenDefault,
+      onZoomClick,
       singleBusy,
       askNono,
       resetSingle,

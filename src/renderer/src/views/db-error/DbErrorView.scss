@@ -25,6 +25,14 @@
     color: var(--c-i-3B3047);
   }
 
+  &__actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
   &__retry {
     width: 200px;
     height: 40px;
@@ -40,5 +48,41 @@
       opacity: 0.6;
       cursor: default;
     }
+  }
+
+  &__restore {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  &__link {
+    height: 32px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--a-ink);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+
+    &:hover:not(:disabled) {
+      background: var(--a08);
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+  }
+
+  &__sep {
+    flex: none;
+    width: 1px;
+    height: 14px;
+    background: var(--a-line);
   }
 }

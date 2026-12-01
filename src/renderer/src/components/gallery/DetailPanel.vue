@@ -17,7 +17,7 @@
         <div v-if="look.isActive(detail.imageId)" class="detail-panel__loading" role="status" aria-label="重新识别中">
           <span class="detail-panel__spinner" />
         </div>
-        <button class="detail-panel__zoom" type="button" aria-label="查看大图" @click="viewer.show()"></button>
+        <button class="detail-panel__zoom" type="button" aria-label="查看大图" @click="onZoomClick"></button>
         <button
           class="detail-panel__del"
           type="button"
@@ -127,6 +127,7 @@
             :disabled="singleBusy"
             @click="resetSingle"
           >回归源目录</button>
+          <span class="detail-panel__ai-sep" aria-hidden="true" />
           <button
             class="detail-panel__ai-btn detail-panel__ai-btn--main"
             type="button"

@@ -23,6 +23,8 @@ import CategoryProposal from './CategoryProposal.vue'
 import { hasInteractiveModal } from '@/components/dialogs/modal'
 import { hasMarkdown, insideCodeFence } from './markdown'
 import { isMarkdownFile, readAttachment, readClipboardImage } from './readAttachment'
+import { actionIconPath, splitActionSummary, visibleTimelineBlocks } from '@/utils/actionDisplay'
+import { rectOfElement } from '@/utils/viewerMotion'
 
 // 结果图的高度和宽度范围（宽度按原图比例）
 const PIC_H = 132
@@ -64,8 +66,9 @@ export default defineComponent({
     })
     const compactCommand = '/compact'
     const commandSelected = ref(false)
-    const hasCompactSuggestion = computed(() => !commandSelected.value && store.draft.startsWith('/') &&
-      compactCommand.startsWith(store.draft))
+    const hasCompactSuggestion = computed(
+      () => !commandSelected.value && store.draft.startsWith('/') && store.draft.trim() !== compactCommand && compactCommand.startsWith(store.draft)
+    )
     const showCompact = computed(() => store.compacting || hasCompactSuggestion.value)
     watch(() => store.draft, draft => {
       if (draft !== compactCommand) commandSelected.value = false
@@ -73,8 +76,9 @@ export default defineComponent({
     watch(() => store.currentId, () => { commandSelected.value = false })
     const selectCompact = (): void => {
       if (store.compacting || store.waiting || store.changingTurn) return
-      store.draft = compactCommand
       commandSelected.value = true
+      store.draft = ''
+      void store.compact()
       inputRef.value?.focus()
     }
     onBeforeUnmount(onAiCompaction((id, active) => {
@@ -135,20 +139,25 @@ export default defineComponent({
     const hasRunningAction = computed(() => store.streamingBlocks.some((b) => b.type === 'action' && b.status === 'running'))
     const ctxPinned = computed(() => store.conversations.find((c) => c.id === ctx.value?.id)?.pinned ?? false)
 
-    // 范围下拉：全部类目录及可单独选择的类目录
+    // 范围下拉：全部类目录与已整理图片、全部类目录，以及可单独选择的类目录
     const dirOptions = computed<DirOption[]>(() => {
       const ov = library.overview
-      const out: DirOption[] = [{ key: 'all', head: false, label: '全部类目录', icon: ICON.img, ink: 'var(--a)', on: store.scope === null, scope: null }]
+      const out: DirOption[] = [
+        { key: 'organized', head: false, label: '全部类目录与已整理图片', icon: ICON.spark, ink: 'var(--a)', on: store.scope?.kind === 'organized', scope: { kind: 'organized' } },
+        { key: 'all', head: false, label: '全部类目录', icon: ICON.img, ink: 'var(--a)', on: store.scope === null, scope: null }
+      ]
       if (ov?.categories.length) {
         out.push({ key: 'h-cat', head: true, label: '类目录' })
         for (const c of ov.categories) {
           const scope: AiSearchScope = { kind: 'category', name: c.name }
-          out.push({ key: `c${c.name}`, head: false, label: c.name, icon: ICON.heartFolder, ink: 'var(--c-i-C25B85)', on: store.scope?.name === c.name, scope })
+          out.push({ key: `c${c.name}`, head: false, label: c.name, icon: ICON.heartFolder, ink: 'var(--c-i-C25B85)', on: store.scope?.kind === 'category' && store.scope.name === c.name, scope })
         }
       }
       return out
     })
-    const scopeLabel = computed(() => store.scope?.name ?? '全部类目录')
+    const scopeLabel = computed(() =>
+      store.scope?.kind === 'organized' ? '全部类目录与已整理图片' : store.scope?.kind === 'category' ? store.scope.name : '全部类目录'
+    )
     watch(
       () => library.overview?.categories,
       (categories) => {
@@ -337,6 +346,10 @@ export default defineComponent({
 
     function submitComposer() {
       if (reading.value) return
+      if (store.draft.trim() === compactCommand) {
+        void store.compact()
+        return
+      }
       if (store.waiting) {
         store.enqueueCurrent()
         return
@@ -443,9 +456,10 @@ export default defineComponent({
       startNativeDrag([p.fileId], p.hash).catch((err: unknown) => toast.show(err instanceof Error ? err.message : String(err), 'error'))
     }
     // 双击打开大图，只在这次回复的结果里切换
-    const openViewer = (images: GalleryItemVO[], imageId: number): void => {
+    const openViewer = (images: GalleryItemVO[], imageId: number, event?: Event): void => {
       // 查看器会预读相邻原图，只有明确打开的受保护图片才能进入这个列表。
-      viewer.showList(images.filter((p) => !p.isR18 || p.imageId === imageId), imageId)
+      const rect = rectOfElement((event?.currentTarget as Element | null) ?? null)
+      viewer.showList(images.filter((p) => !p.isR18 || p.imageId === imageId), imageId, rect)
     }
     // 选中的那张图
     const pickedItem = (): GalleryItemVO | null => {
@@ -490,7 +504,11 @@ export default defineComponent({
     // 复制回复的文字
     const copyText = async (m: AiMessageVO): Promise<void> => {
       try {
-        await navigator.clipboard.writeText(m.text || m.how || '')
+        const parts = [
+          ...(m.blocks ?? []).flatMap((b) => (b.type === 'narration' && b.text.trim() ? [b.text.trim()] : [])),
+          ...(m.text?.trim() ? [m.text.trim()] : [])
+        ]
+        await navigator.clipboard.writeText(parts.join('\n\n') || m.how || '')
         copied.value = m.id
         if (copiedTimer) {
           clearTimeout(copiedTimer)
@@ -501,27 +519,86 @@ export default defineComponent({
       }
     }
 
-    // 有新消息、开始等待或出错时滚到底
-    const scrollToEnd = async (): Promise<void> => {
-      await nextTick()
+    // 有新消息、开始等待或出错时按吸附状态滚底；用户主动上滚后不强拉回底
+    const BOTTOM_THRESHOLD = 48
+    const stickToBottom = ref(true)
+    let jumpingToBottom = false
+    let jumpTimer: ReturnType<typeof setTimeout> | null = null
+    let lastScrollTop = 0
+
+    const isNearBottom = (el: HTMLElement): boolean =>
+      el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_THRESHOLD
+
+    const onThreadScroll = (): void => {
       const el = scroller.value
-      if (el) {
-        el.scrollTop = el.scrollHeight
+      if (!el) return
+      const curTop = el.scrollTop
+      if (jumpingToBottom) {
+        if (isNearBottom(el)) {
+          jumpingToBottom = false
+          if (jumpTimer) {
+            clearTimeout(jumpTimer)
+            jumpTimer = null
+          }
+          stickToBottom.value = true
+        } else if (curTop < lastScrollTop - 2) {
+          jumpingToBottom = false
+          if (jumpTimer) {
+            clearTimeout(jumpTimer)
+            jumpTimer = null
+          }
+          stickToBottom.value = false
+        }
+      } else {
+        stickToBottom.value = isNearBottom(el)
       }
+      lastScrollTop = curTop
     }
-    const scrollIfNearBottom = async (): Promise<void> => {
-      const el = scroller.value
-      if (!el || el.scrollHeight - el.scrollTop - el.clientHeight >= 96) return
+
+    const scrollToEnd = async (force = false): Promise<void> => {
+      if (!force && !stickToBottom.value) return
       await nextTick()
+      const el = scroller.value
+      if (!el || (!force && !stickToBottom.value)) return
       el.scrollTop = el.scrollHeight
+      lastScrollTop = el.scrollTop
     }
+
+    const jumpToBottom = (): void => {
+      const el = scroller.value
+      stickToBottom.value = true
+      if (!el) return
+      const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (reduce) {
+        jumpingToBottom = false
+        el.scrollTop = el.scrollHeight
+        lastScrollTop = el.scrollTop
+        return
+      }
+      jumpingToBottom = true
+      if (jumpTimer) clearTimeout(jumpTimer)
+      jumpTimer = setTimeout(() => {
+        jumpingToBottom = false
+        jumpTimer = null
+        if (scroller.value) {
+          stickToBottom.value = isNearBottom(scroller.value)
+        }
+      }, 650)
+      lastScrollTop = el.scrollTop
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    }
+
     const editQuestion = (m: AiMessageVO): void => {
       editingId.value = m.id
       editedText.value = m.text
     }
     const submitEdit = async (id: number, event?: KeyboardEvent): Promise<void> => {
       if (event?.isComposing) return
-      if (await store.revise(id, editedText.value)) editingId.value = null
+      if (await store.revise(id, editedText.value)) {
+        editingId.value = null
+        stickToBottom.value = true
+        void scrollToEnd(true)
+      }
     }
     const recallQuestion = async (id: number, confirmed = false): Promise<void> => {
       if (!confirmed && (store.draft || store.attachments.length || store.references.length || reading.value)) {
@@ -531,19 +608,62 @@ export default defineComponent({
       pendingRecall.value = null
       cancelRead()
       if (await store.revise(id)) {
-        await scrollToEnd()
+        stickToBottom.value = true
+        await scrollToEnd(true)
         inputRef.value?.focus({ preventScroll: true })
       }
     }
-    watch(() => [store.messages.length, store.waiting, store.failure, store.currentId], scrollToEnd)
-    watch(() => [store.streamingText, store.streamingStatus, store.streamingBlocks.length], scrollIfNearBottom)
+    watch(
+      () => store.currentId,
+      () => {
+        stickToBottom.value = true
+        jumpingToBottom = false
+        if (jumpTimer) {
+          clearTimeout(jumpTimer)
+          jumpTimer = null
+        }
+        void scrollToEnd(true)
+      }
+    )
+    watch(
+      () => store.loadingMessages,
+      (loading) => {
+        if (!loading && stickToBottom.value) {
+          void scrollToEnd(true)
+        }
+      }
+    )
+    watch(
+      () => store.messages.length,
+      (len, prevLen) => {
+        const last = len > (prevLen ?? 0) ? store.messages[len - 1] : undefined
+        if (last?.role === 'user') {
+          stickToBottom.value = true
+          jumpingToBottom = false
+          void scrollToEnd(true)
+          return
+        }
+        if (stickToBottom.value) {
+          void scrollToEnd(false)
+        }
+      }
+    )
+    watch(
+      () => [store.waiting, store.failure, store.streamingText, store.streamingStatus, store.streamingBlocks.length],
+      () => {
+        if (stickToBottom.value) {
+          void scrollToEnd(false)
+        }
+      }
+    )
 
     onMounted(() => {
       document.addEventListener('mousedown', onDocDown)
       window.addEventListener('keydown', onKey)
       void store.refreshResults()
       void store.enter().then(() => {
-        void scrollToEnd()
+        stickToBottom.value = true
+        void scrollToEnd(true)
         inputRef.value?.focus()
       })
     })
@@ -560,6 +680,9 @@ export default defineComponent({
       if (copiedTimer) {
         clearTimeout(copiedTimer)
       }
+      if (jumpTimer) {
+        clearTimeout(jumpTimer)
+      }
     })
 
     return {
@@ -567,6 +690,9 @@ export default defineComponent({
       releaseReference, draggingReference, overReference, dropReference,
       store, previews, previewRevision,
       scroller,
+      stickToBottom,
+      onThreadScroll,
+      jumpToBottom,
       inputRef,
       previewDraft,
       formattedDraft,
@@ -621,7 +747,10 @@ export default defineComponent({
       pick,
       dragOut,
       openViewer,
-      copyText
+      copyText,
+      actionIconPath,
+      splitActionSummary,
+      visibleTimelineBlocks
     }
   }
 })

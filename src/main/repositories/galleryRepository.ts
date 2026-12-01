@@ -1,5 +1,5 @@
 import { and, asc, between, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm'
-import type { MoreFilterDTO } from '@shared/api'
+import type { ColorBucket, MoreFilterDTO } from '@shared/api'
 import type { SortKey } from '@shared/settings'
 import { getDatabase } from '../db/client'
 import { col, likeEscape } from '../db/sqlUtil'
@@ -26,6 +26,7 @@ export interface GalleryRow {
   tagged: boolean
   createTime: Date
   takenAt: Date | null
+  dominantColors: ColorBucket[] | null
 }
 
 // 查询条件（服务层已经校验和规范化过）
@@ -127,6 +128,9 @@ function moreConditions(more: MoreFilterDTO, base: Date): Array<SQL | undefined>
       )
     )
   }
+  if (more.color && more.color.length > 0) {
+    conds.push(sql`${image.dominantColors} ?| array[${sql.join(more.color.map((c) => sql`${c}`), sql`, `)}]::text[]`)
+  }
   return conds
 }
 
@@ -171,7 +175,8 @@ const ROW_COLUMNS = {
   isR18: image.isR18,
   tagged: taggedExpr,
   createTime: image.createTime,
-  takenAt: image.takenAt
+  takenAt: image.takenAt,
+  dominantColors: image.dominantColors
 }
 
 
@@ -266,7 +271,7 @@ export async function findImageRows(imageId: number): Promise<GalleryRow[]> {
 }
 
 // 这些图在磁盘上的全部位置（没进回收站的）
-export async function findRowsOfImages(imageIds: number[], search?: { includeR18: boolean; dirs?: AiSearchFilter['dirs'] }): Promise<GalleryRow[]> {
+export async function findRowsOfImages(imageIds: number[], search?: { includeR18: boolean; dirs?: AiSearchFilter['dirs']; includeOrganized?: boolean }): Promise<GalleryRow[]> {
   if (imageIds.length === 0) {
     return []
   }
@@ -280,11 +285,34 @@ export async function findRowsOfImages(imageIds: number[], search?: { includeR18
       and(
         sql`${image.id} = any(${sql.param(imageIds)}::bigint[])`,
         search ? confirmedForSearch : undefined,
-        search ? categoryPosition(search.dirs) : undefined,
+        search ? (search.includeOrganized ? undefined : categoryPosition(search.dirs)) : undefined,
         search && !search.includeR18 ? eq(image.isR18, false) : undefined,
         eq(image.deleteState, 0),
         eq(imageFile.deleteState, 0),
         ne(imageFile.status, 'DELETED'),
+        eq(libraryRoot.deleteState, 0)
+      )
+    )
+    .orderBy(imageFile.id)
+}
+
+// 按特定文件 id 列表查出未删除的文件位置行（用于按位置精确清理）
+export async function findRowsByFileIds(fileIds: number[]): Promise<GalleryRow[]> {
+  if (fileIds.length === 0) {
+    return []
+  }
+  const { db } = getDatabase()
+  return db
+    .select(ROW_COLUMNS)
+    .from(imageFile)
+    .innerJoin(image, eq(image.id, imageFile.imageId))
+    .innerJoin(libraryRoot, eq(libraryRoot.id, imageFile.rootId))
+    .where(
+      and(
+        sql`${imageFile.id} = any(${sql.param(fileIds)}::bigint[])`,
+        eq(imageFile.deleteState, 0),
+        ne(imageFile.status, 'DELETED'),
+        eq(image.deleteState, 0),
         eq(libraryRoot.deleteState, 0)
       )
     )

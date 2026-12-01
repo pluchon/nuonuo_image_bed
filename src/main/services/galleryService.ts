@@ -180,7 +180,8 @@ export function matchMore(item: GalleryItemVO, more: MoreFilterDTO | undefined, 
         return now.getTime() - taken.getTime() <= 30 * 24 * 3600 * 1000
       }
       return taken.getFullYear() === now.getFullYear() - (v === 'ly' ? 1 : 0)
-    }
+    },
+    color: (v) => Boolean(item.dominantColors?.includes(v))
   }
   return (Object.keys(tests) as Array<keyof MoreFilterDTO>).every((k) => {
     const picked = more[k] as Array<never> | undefined
@@ -267,7 +268,8 @@ function toItem(row: GalleryRow, offline: Set<number>): GalleryItemVO {
     isR18: row.isR18,
     tagged: row.tagged,
     importedAt: row.createTime.toISOString(),
-    takenAt: row.takenAt ? row.takenAt.toISOString() : null
+    takenAt: row.takenAt ? row.takenAt.toISOString() : null,
+    ...(row.dominantColors && row.dominantColors.length > 0 ? { dominantColors: row.dominantColors } : {})
   }
 }
 
@@ -344,8 +346,13 @@ async function withAiOrder(items: GalleryItemVO[]): Promise<GalleryItemVO[]> {
 }
 
 // 按给定顺序把图片 id 换成网格项（诺诺回复里的结果图）；已经删掉、没有位置的图跳过
-export async function itemsOfImages(imageIds: number[], includeR18 = false, dirs?: AiSearchFilter['dirs']): Promise<GalleryItemVO[]> {
-  const rows = await findRowsOfImages(imageIds, { includeR18, dirs })
+export async function itemsOfImages(
+  imageIds: number[],
+  includeR18 = false,
+  dirs?: AiSearchFilter['dirs'],
+  includeOrganized = false
+): Promise<GalleryItemVO[]> {
+  const rows = await findRowsOfImages(imageIds, { includeR18, dirs, includeOrganized })
   const offline = await offlineRoots(rows)
   const byImage = new Map<number, GalleryRow[]>()
   for (const row of rows) {

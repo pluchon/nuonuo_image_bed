@@ -79,6 +79,10 @@ export const proposeCategoryChangeTool = defineTool({
     }
     return start
   },
+  terminatesTurn(outcome) {
+    if (outcome?.type !== 'proposal') return null
+    return { text: outcome.proposal.text }
+  },
   parameters: {
     type: 'object',
     required: ['kind'],

@@ -1,4 +1,4 @@
-import type { CacheCleanVO, DataInfoVO, DbBootState } from '@shared/api'
+import type { AutoSnapshotVO, CacheCleanVO, DataInfoVO, DbBootState, RestoreBackupDTO } from '@shared/api'
 import { unwrap } from './request'
 
 // 获取图库数据库的状态
@@ -29,6 +29,16 @@ export function cleanCache(): Promise<CacheCleanVO> {
 // 导出备份：返回保存的位置，取消时为 null
 export function exportBackup(): Promise<string | null> {
   return unwrap(window.api.system.exportBackup())
+}
+
+// 列出自动快照（按时间倒序）
+export function listSnapshots(): Promise<AutoSnapshotVO[]> {
+  return unwrap(window.api.system.listSnapshots())
+}
+
+// 从指定自动快照或用户选择的备份文件恢复；取消文件选择返回 false
+export function restoreBackup(dto: RestoreBackupDTO): Promise<boolean> {
+  return unwrap(window.api.system.restoreBackup(dto))
 }
 
 // Windows 自己的选文件夹对话框；取消返回 null

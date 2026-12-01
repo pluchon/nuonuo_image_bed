@@ -156,7 +156,15 @@
 
                   <template v-else-if="r.type === 'value'">
                     <span class="set-dlg__value">{{ r.value }}</span>
-                    <button v-if="r.btn" class="set-dlg__btn" type="button" :disabled="busy" @click="r.run?.()">{{ r.btn }}</button>
+                    <button v-if="r.btn" class="set-dlg__btn" type="button" :disabled="busy || restoreBusy" @click="r.run?.()">{{ r.btn }}</button>
+                  </template>
+
+                  <template v-else-if="r.type === 'actions'">
+                    <template v-if="r.secondary">
+                      <button class="set-dlg__flat-btn" type="button" :disabled="busy || restoreBusy" @click="r.secondary.run()">{{ r.secondary.label }}</button>
+                      <span class="set-dlg__act-sep" aria-hidden="true" />
+                    </template>
+                    <button class="set-dlg__btn" type="button" :disabled="busy || restoreBusy" @click="r.primary.run()">{{ r.primary.label }}</button>
                   </template>
 
                   <template v-else-if="r.type === 'update'">
@@ -185,6 +193,17 @@
       </section>
     </div>
   </Transition>
+  <ConfirmDialog
+    :open="!!restoreAsk"
+    title="用备份替换当前图库数据？"
+    ok-label="恢复"
+    no-label="先不恢复"
+    :busy="restoreBusy"
+    icon="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"
+    @ok="confirmRestore"
+    @cancel="cancelRestore"
+  />
+  <DuplicateDialog :open="duplicateOpen" @close="duplicateOpen = false" />
 </template>
 
 <script lang="ts" src="./SettingsDialog.ts"></script>

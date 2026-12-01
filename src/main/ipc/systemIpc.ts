@@ -1,6 +1,6 @@
 import { app, dialog, shell } from 'electron'
 import { join } from 'node:path'
-import { IpcChannel, type DbBootState, type ThemeMode } from '@shared/api'
+import { IpcChannel, type DbBootState, type RestoreBackupDTO, type ThemeMode } from '@shared/api'
 import { BizError } from '../common/bizError'
 import type { DataPaths } from '../config/paths'
 import { getAiCredentialStatus, saveAiCredentialSettings } from '../services/aiCredentialSettings'
@@ -8,11 +8,34 @@ import { categoryHomeOf } from '../services/categoryHome'
 import { bootDatabase, getDbBootState, type DatabaseLocation } from '../services/databaseService'
 import { syncWatching } from '../services/scan/watchService'
 import { getSettings, updateSettings } from '../services/settingsService'
-import { backupFileName, cleanThumbCache, exportBackup, folderBytes, importCustomBackground } from '../services/systemService'
+import {
+  backupFileName,
+  cleanThumbCache,
+  exportBackup,
+  folderBytes,
+  importCustomBackground,
+  isAutoSnapshotFileName,
+  listAutoSnapshots,
+  restoreBackupArchive
+} from '../services/systemService'
 import { applySystemSettings } from '../window/systemSettings'
 import { applyWindowTheme, toggleMaximize } from '../window/windowControl'
 import { handle } from './handle'
 import { requireDatabase, senderWindow } from './shared'
+
+export interface SystemRestoreHooks {
+  stopServices: () => Promise<void>
+  startServices: () => Promise<void>
+}
+
+let restoreHooks: SystemRestoreHooks = {
+  stopServices: async () => undefined,
+  startServices: async () => undefined
+}
+
+export function configureSystemRestoreHooks(hooks: SystemRestoreHooks): void {
+  restoreHooks = hooks
+}
 
 // 注册系统、设置、AI 凭证、备份与窗口控制 IPC 处理器
 export function registerSystemIpc(paths: DataPaths, location: DatabaseLocation, onDatabaseReady: () => Promise<void>): void {
@@ -97,6 +120,38 @@ export function registerSystemIpc(paths: DataPaths, location: DatabaseLocation, 
     }
     await exportBackup(picked.filePath)
     return picked.filePath
+  })
+  // 列出自动快照（数据库 BROKEN 态也要可查）
+  handle(IpcChannel.systemListSnapshots, async () => {
+    return listAutoSnapshots(join(paths.root, 'snapshots'))
+  })
+  // 从自动快照或选定备份文件恢复数据库（支持 READY 与 BROKEN 态）
+  handle(IpcChannel.systemRestoreBackup, async (event, rawDto: unknown) => {
+    if (getDbBootState() === 'LOCKED') {
+      throw new BizError('CONFLICT', '另一个窗口正在使用图库数据，请先关闭它再恢复')
+    }
+    const dto = rawDto as Partial<RestoreBackupDTO> | null
+    let archivePath: string
+    if (dto?.kind === 'snapshot') {
+      if (typeof dto.name !== 'string' || !isAutoSnapshotFileName(dto.name)) {
+        throw new BizError('BAD_REQUEST', '快照文件名无效')
+      }
+      archivePath = join(paths.root, 'snapshots', dto.name)
+    } else if (dto?.kind === 'pick') {
+      const picked = await dialog.showOpenDialog(senderWindow(event), {
+        title: '选择备份文件',
+        properties: ['openFile'],
+        filters: [{ name: '备份', extensions: ['gz'] }]
+      })
+      if (picked.canceled || picked.filePaths.length === 0) {
+        return false
+      }
+      archivePath = picked.filePaths[0]
+    } else {
+      throw new BizError('BAD_REQUEST', '恢复参数不对')
+    }
+    await restoreBackupArchive(archivePath, location, restoreHooks)
+    return true
   })
 
   handle(IpcChannel.windowSetTheme, async (event, theme: ThemeMode) => {

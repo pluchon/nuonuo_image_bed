@@ -2,10 +2,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, existsSync } from 'node:fs'
 import { readFile, rename, rm } from 'node:fs/promises'
 import sharp from 'sharp'
+import type { ColorBucket } from '@shared/api'
 import type { ScanFormat } from '@shared/settings'
 import { getLogger } from '../../common/logger'
 import { retryOnWinBusy } from '../../common/winFs'
 import { openBmp } from './bmpDecoder'
+import { extractDominantColors } from './colorExtract'
 import { parseExif, type ExifInfo, type ParsedExif } from './exifInfo'
 import { hasTiffHeader, largestEmbeddedJpeg } from './rawPreview'
 
@@ -34,6 +36,7 @@ export interface ImageAnalysis {
   exif: ExifInfo | null
   takenAt: Date | null
   thumbnail: boolean
+  dominantColors: ColorBucket[]
 }
 
 // 内存里内容的 sha256
@@ -73,7 +76,7 @@ function applyExif(result: ImageAnalysis, parsed: ParsedExif): void {
 // 读尺寸和 EXIF，并在 thumbPath 不为空时生成缩略图（先写临时文件再改名，不留半截文件）。解不出来时尺寸为空、thumbnail 为 false。
 // data 是已经读进内存的文件内容（扫描时算哈希顺便读的），没有就按路径读
 export async function analyzeImage(path: string, format: ScanFormat, thumbPath: string | null, data: Buffer | null = null): Promise<ImageAnalysis> {
-  const result: ImageAnalysis = { width: null, height: null, exif: null, takenAt: null, thumbnail: false }
+  const result: ImageAnalysis = { width: null, height: null, exif: null, takenAt: null, thumbnail: false, dominantColors: [] }
   let decoded: Awaited<ReturnType<typeof decodeInput>>
   try {
     decoded = await decodeInput(path, format, data)
@@ -103,6 +106,7 @@ export async function analyzeImage(path: string, format: ScanFormat, thumbPath: 
   if (thumbPath) {
     result.thumbnail = await writeThumbnail(input, thumbPath)
   }
+  result.dominantColors = await extractDominantColors(input)
   return result
 }
 

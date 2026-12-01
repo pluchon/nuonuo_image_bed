@@ -1,15 +1,18 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { DataInfoVO } from '@shared/api'
+import type { AutoSnapshotVO, DataInfoVO, RestoreBackupDTO } from '@shared/api'
 import { ACCENT_COLORS, AI_CREDENTIAL_KEYS, RANGE_LIMITS, SCAN_FORMATS, type AiCredentialKey, type AiCredentialPatch, type AiCredentialStatus, type AppSettings, type BackgroundKey, type ScanFormat } from '@shared/settings'
 import { backgroundUrl, fetchAiCredentials, saveAiCredentials } from '@/api/settings'
-import { cleanCache, exportBackup, fetchDataInfo, openDataDir } from '@/api/system'
+import { cleanCache, exportBackup, fetchDataInfo, listSnapshots, openDataDir, restoreBackup } from '@/api/system'
 import { useAssistantStore } from '@/stores/assistant'
+import { useGalleryStore } from '@/stores/gallery'
 import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore, type SettingsTab } from '@/stores/settings'
+import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
 import { useViewStore } from '@/stores/view'
 import { defaultBackground } from '@/theme/palette'
 import { sceneOf } from '@/theme/scenes'
+import ConfirmDialog from './ConfirmDialog.vue'
 
 // 设置里的一行：名称 + 一种控件
 type BoolKey = 'glass' | 'groupByMonth' | 'autostart' | 'confirmDelete' | 'r18Blur' | 'autoScan' | 'watchChanges'
@@ -28,6 +31,7 @@ export type SettingRow =
   | { type: 'path'; label: string; path: string; btn?: string; run?: () => void }
   | { type: 'credential'; label: string; key: AiCredentialKey }
   | { type: 'value'; label: string; value: string; btn?: string; run?: () => void }
+  | { type: 'actions'; label: string; secondary?: { label: string; run: () => void }; primary: { label: string; run: () => void } }
   | { type: 'update'; label: string }
   | { type: 'kbd'; label: string; keys: string[] }
 export interface SettingGroup {
@@ -82,16 +86,23 @@ const emptyCredentials = (): Record<AiCredentialKey, string> => ({ dashscopeApiK
 
 // 设置弹窗（照原型 setDlg）：900×620 磨砂玻璃，左侧分类、右侧分组卡片
 import AiPolicySettings from './AiPolicySettings.vue'
+import DuplicateDialog from './DuplicateDialog.vue'
 export default defineComponent({
-  components: { AiPolicySettings },
+  components: { AiPolicySettings, ConfirmDialog, DuplicateDialog },
   name: 'SettingsDialog',
   setup() {
     const settings = useSettingsStore()
     const library = useLibraryStore()
+    const tags = useTagsStore()
+    const gallery = useGalleryStore()
     const toast = useToastStore()
     const info = ref<DataInfoVO | null>(null)
+    const snapshots = ref<AutoSnapshotVO[]>([])
     const update = ref<UpdatePhase>('idle')
     const busy = ref(false)
+    const restoreAsk = ref<RestoreBackupDTO | null>(null)
+    const restoreBusy = ref(false)
+    const duplicateOpen = ref(false)
     const credentialStatus = ref<AiCredentialStatus | null>(null)
     const credentialDraft = ref(emptyCredentials())
     const queuedCredentials = new Map<AiCredentialKey, AiCredentialPatch>()
@@ -192,6 +203,14 @@ export default defineComponent({
         fail(err)
       }
     }
+    const loadSnapshots = async (): Promise<void> => {
+      try {
+        snapshots.value = await listSnapshots()
+      } catch {
+        snapshots.value = []
+      }
+    }
+    const latestSnapshot = computed(() => snapshots.value[0] ?? null)
 
     // 背景格子：每个格子的底图和是否选中
     const bgTiles = computed(() =>
@@ -244,7 +263,7 @@ export default defineComponent({
       openDataDir().catch(fail)
     }
     const onClean = async (): Promise<void> => {
-      if (busy.value) {
+      if (busy.value || restoreBusy.value) {
         return
       }
       busy.value = true
@@ -259,7 +278,7 @@ export default defineComponent({
       }
     }
     const onBackup = async (): Promise<void> => {
-      if (busy.value) {
+      if (busy.value || restoreBusy.value) {
         return
       }
       busy.value = true
@@ -272,6 +291,39 @@ export default defineComponent({
         fail(err)
       } finally {
         busy.value = false
+      }
+    }
+    const askRestore = (dto: RestoreBackupDTO): void => {
+      if (busy.value || restoreBusy.value) {
+        return
+      }
+      restoreAsk.value = dto
+    }
+    const cancelRestore = (): void => {
+      if (restoreBusy.value) {
+        return
+      }
+      restoreAsk.value = null
+    }
+    const confirmRestore = async (): Promise<void> => {
+      const dto = restoreAsk.value
+      if (!dto || restoreBusy.value) {
+        return
+      }
+      restoreBusy.value = true
+      try {
+        const restored = await restoreBackup(dto)
+        restoreAsk.value = null
+        if (!restored) {
+          return
+        }
+        await Promise.all([settings.load(), library.load(), tags.load(), gallery.load(), loadInfo(), loadSnapshots()])
+        toast.show('已从备份恢复图库数据')
+      } catch (err) {
+        restoreAsk.value = null
+        fail(err)
+      } finally {
+        restoreBusy.value = false
       }
     }
 
@@ -376,10 +428,37 @@ export default defineComponent({
                   label: '缩略图缓存',
                   value: info.value ? formatBytes(info.value.cacheBytes) : '…',
                   ...(info.value && info.value.cacheBytes > 0 ? { btn: '清理', run: () => void onClean() } : {})
+                },
+                {
+                  type: 'value',
+                  label: '重复图片',
+                  value: '',
+                  btn: '检查…',
+                  run: () => {
+                    duplicateOpen.value = true
+                  }
                 }
               ]
             },
-            { title: '备份', rows: [{ type: 'value', label: '图库数据', value: '', btn: '导出备份…', run: () => void onBackup() }] }
+            {
+              title: '备份',
+              rows: [
+                { type: 'value', label: '图库数据', value: '', btn: '导出备份…', run: () => void onBackup() },
+                {
+                  type: 'actions',
+                  label: '恢复备份',
+                  ...(latestSnapshot.value
+                    ? {
+                        secondary: {
+                          label: '恢复最近快照',
+                          run: () => askRestore({ kind: 'snapshot', name: latestSnapshot.value!.name })
+                        }
+                      }
+                    : {}),
+                  primary: { label: '从文件恢复…', run: () => askRestore({ kind: 'pick' }) }
+                }
+              ]
+            }
           ]
         case 'keys':
           return [
@@ -389,6 +468,7 @@ export default defineComponent({
                 kbd('打开大图', ['Enter']),
                 kbd('快速预览', ['空格']),
                 kbd('第一张 / 最后一张', ['Home', 'End']),
+                kbd('命令面板', ['Ctrl', 'K']),
                 kbd('搜索', ['Ctrl', 'F']),
                 kbd('上一张 / 下一张', ['←', '→']),
                 kbd('上一行 / 下一行', ['↑', '↓']),
@@ -403,6 +483,9 @@ export default defineComponent({
                 kbd('大图放大 / 缩小', ['+', '−']),
                 kbd('适应窗口 / 原始大小', ['0', '1']),
                 kbd('切换原始大小', ['双击大图']),
+                kbd('大图复制', ['Ctrl', 'C']),
+                kbd('大图删除', ['Delete']),
+                kbd('大图切 R-18', ['R']),
                 kbd('关闭弹窗', ['Esc'])
               ]
             }
@@ -438,6 +521,9 @@ export default defineComponent({
     }
 
     const onKey = (e: KeyboardEvent): void => {
+      if (restoreAsk.value || duplicateOpen.value) {
+        return
+      }
       if (settings.dialogOpen && e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -451,20 +537,25 @@ export default defineComponent({
         if (open) {
           update.value = 'idle'
           void loadInfo()
+          if (settings.tab === 'data') void loadSnapshots()
           if (settings.tab === 'ai' && !credentialStatus.value) void loadCredentials()
           setTimeout(() => closeRef.value?.focus())
         } else {
+          duplicateOpen.value = false
           persistCredentials()
         }
       }
     )
-    // 切到“数据与缓存”时重新读一次缓存大小
+    // 切到“数据与缓存”时重新读一次缓存大小与自动快照
     watch(
       () => settings.tab,
       (tab, previous) => {
         if (previous === 'ai') persistCredentials()
         if (settings.dialogOpen && (tab === 'data' || tab === 'library')) {
           void loadInfo()
+        }
+        if (settings.dialogOpen && tab === 'data') {
+          void loadSnapshots()
         }
         if (settings.dialogOpen && tab === 'ai' && !credentialStatus.value) void loadCredentials()
       }
@@ -496,6 +587,11 @@ export default defineComponent({
       update,
       closeRef,
       busy,
+      restoreAsk,
+      restoreBusy,
+      duplicateOpen,
+      cancelRestore,
+      confirmRestore,
       credentialStatus,
       credentialDraft,
       credentialPlaceholders: CREDENTIAL_PLACEHOLDERS,

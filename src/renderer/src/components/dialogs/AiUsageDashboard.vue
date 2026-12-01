@@ -1,26 +1,40 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import type {
-  AiUsageDailyPoint,
   AiUsageKindRow,
   AiUsageRadarAxis,
   AiUsageSeriesPoint,
   AiUsageStatsVO
 } from '@shared/api'
 import { fetchAiUsageStats } from '@/api/ai'
-
-type ViewMode = 'heatmap' | 'trend' | 'radar'
-type TrendRange = 'd7' | 'd15' | 'd30' | 'm6' | 'm12'
-
-interface PopoverState {
-  leftPx: number
-  topPx: number
-  flipped: boolean
-  caretOffsetPx: number
-  title: string
-  titleRight?: string
-  rows: { label: string; value: string }[]
-}
+import {
+  BAR_LEFT,
+  BAR_PLOT_H,
+  BAR_RIGHT,
+  BAR_TOP,
+  BAR_VB_H,
+  BAR_VB_W,
+  HEAT_CELL,
+  RADAR_CX,
+  RADAR_CY,
+  buildBarLayout,
+  buildBarPopoverRows,
+  buildHeatPopoverRows,
+  buildHeatmapLayout,
+  buildKindPopoverRows,
+  buildRadarHintRows,
+  buildRadarLayout,
+  computePopoverState,
+  formatTokens,
+  formatYuan,
+  heatClass,
+  type HeatCell,
+  type PopoverRow,
+  type PopoverState,
+  type StackedBarGeom,
+  type TrendRange,
+  type ViewMode
+} from '@/utils/usageCharts'
 
 const stats = ref<AiUsageStatsVO | null>(null)
 const loading = ref(true)
@@ -99,284 +113,44 @@ function clearHover(): void {
   activeRadarIndex.value = null
 }
 
-function formatTokens(n: number): string {
-  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(2)}亿`
-  if (n >= 10_000) return `${(n / 10_000).toFixed(1)}万`
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
-  return String(Math.round(n))
-}
-
-function formatYuan(n: number): string {
-  if (n <= 0) return '0.00'
-  if (n < 0.01) return n.toFixed(4)
-  if (n < 10) return n.toFixed(3)
-  return n.toFixed(2)
-}
-
-function formatLatency(ms: number): string {
-  if (ms <= 0) return '0ms'
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`
-  return `${Math.round(ms)}ms`
-}
-
 const kpiCloudHit = computed(() => {
   const s = stats.value?.summary
   if (!s) return '0.0%'
   return `${(s.cloudHitRate * 100).toFixed(1)}%`
 })
 
-function heatClass(level: 0 | 1 | 2 | 3 | 4): string {
-  return `ai-usage__heat--${level}`
-}
-
-// ---- 年度热力图（当年 1月~12月，左侧不标周几） ----
-interface HeatCell {
-  col: number
-  row: number
-  x: number
-  y: number
-  level: 0 | 1 | 2 | 3 | 4
-  point: AiUsageDailyPoint
-}
-
-const HEAT_PAD_LEFT = 4
-const HEAT_PAD_TOP = 18
-const HEAT_CELL = 8.4
-const HEAT_GAP = 2.4
-const HEAT_STEP = HEAT_CELL + HEAT_GAP
-
 const heatmapLayout = computed(() => {
   const points = stats.value?.heatmapByYear?.[selectedYear.value] ?? stats.value?.heatmap ?? []
-  if (points.length === 0) {
-    return { cells: [] as HeatCell[], monthLabels: [] as { x: number; label: string }[], width: 582, height: 100 }
-  }
-  const firstParts = points[0].date.split('-').map(Number)
-  const firstDate = new Date(firstParts[0], firstParts[1] - 1, firstParts[2])
-  const startOffset = (firstDate.getDay() + 6) % 7 // 周一=0 .. 周日=6
-  const positiveValues = points.map((p) => p.totalTokens).filter((v) => v > 0)
-  const maxVal = positiveValues.length > 0 ? Math.max(...positiveValues) : 0
-
-  const cells: HeatCell[] = []
-  const monthLabels: { x: number; label: string }[] = []
-  let lastMonth = ''
-  let lastLabelX = -100
-
-  points.forEach((pt, idx) => {
-    const slot = startOffset + idx
-    const col = Math.floor(slot / 7)
-    const row = slot % 7
-    const x = HEAT_PAD_LEFT + col * HEAT_STEP
-    const y = HEAT_PAD_TOP + row * HEAT_STEP
-
-    let level: 0 | 1 | 2 | 3 | 4 = 0
-    if (pt.totalTokens > 0 || pt.calls > 0) {
-      if (maxVal <= 0) {
-        level = 1
-      } else {
-        const ratio = pt.totalTokens / maxVal
-        if (ratio > 0.75) level = 4
-        else if (ratio > 0.5) level = 3
-        else if (ratio > 0.25) level = 2
-        else level = 1
-      }
-    }
-
-    cells.push({ col, row, x, y, level, point: pt })
-
-    const monthKey = pt.date.slice(0, 7)
-    const dayNum = Number(pt.date.slice(8, 10))
-    if (monthKey !== lastMonth && (dayNum <= 7 || idx === 0)) {
-      lastMonth = monthKey
-      if (x - lastLabelX >= 32) {
-        monthLabels.push({ x, label: `${Number(pt.date.slice(5, 7))}月` })
-        lastLabelX = x
-      }
-    }
-  })
-
-  const totalCols = Math.ceil((startOffset + points.length) / 7)
-  const width = Math.max(578, HEAT_PAD_LEFT + totalCols * HEAT_STEP + 4)
-  const height = HEAT_PAD_TOP + 7 * HEAT_STEP + 4
-  return { cells, monthLabels, width, height }
+  return buildHeatmapLayout(points)
 })
-
-// ---- 趋势堆叠柱图（7天 / 15天 / 30天 / 6个月 / 1年） ----
-const BAR_VB_W = 580
-const BAR_VB_H = 152
-const BAR_LEFT = 42
-const BAR_RIGHT = 10
-const BAR_TOP = 10
-const BAR_BOTTOM = 22
-const BAR_PLOT_W = BAR_VB_W - BAR_LEFT - BAR_RIGHT
-const BAR_PLOT_H = BAR_VB_H - BAR_TOP - BAR_BOTTOM
-
-interface StackedBarGeom {
-  index: number
-  point: AiUsageSeriesPoint
-  slotX: number
-  slotW: number
-  barX: number
-  barW: number
-  cachedY: number
-  cachedH: number
-  freshY: number
-  freshH: number
-  outY: number
-  outH: number
-  topY: number
-  showLabel: boolean
-}
 
 const activeSeries = computed<AiUsageSeriesPoint[]>(() => {
   if (!stats.value) return []
   return stats.value.series[trendRange.value]
 })
 
-const barLayout = computed(() => {
-  const list = activeSeries.value
-  const count = list.length || 1
-  const rawMax = list.reduce((acc, p) => Math.max(acc, p.cachedTokens + p.inputFreshTokens + p.outputTokens), 0)
-  const yMax = rawMax > 0 ? Math.ceil(rawMax * 1.12) : 1000
-  const slotW = BAR_PLOT_W / count
-  const barW = Math.min(24, Math.max(6, slotW * 0.56))
-
-  const bars: StackedBarGeom[] = list.map((pt, index) => {
-    const slotX = BAR_LEFT + index * slotW
-    const barX = slotX + (slotW - barW) / 2
-    const baseBottom = BAR_TOP + BAR_PLOT_H
-    const toH = (val: number) => (val <= 0 ? 0 : Math.max(1.5, (val / yMax) * BAR_PLOT_H))
-
-    const cachedH = toH(pt.cachedTokens)
-    const freshH = toH(pt.inputFreshTokens)
-    const outH = toH(pt.outputTokens)
-    const cachedY = baseBottom - cachedH
-    const freshY = cachedY - freshH
-    const outY = freshY - outH
-    const topY = Math.min(cachedY, freshY, outY, baseBottom)
-
-    const showLabel =
-      count <= 12 ||
-      (count === 15 ? index === 0 || index === 14 || index % 3 === 0 : index === 0 || index === count - 1 || index % 5 === 0)
-
-    return {
-      index,
-      point: pt,
-      slotX,
-      slotW,
-      barX,
-      barW,
-      cachedY,
-      cachedH,
-      freshY,
-      freshH,
-      outY,
-      outH,
-      topY,
-      showLabel
-    }
-  })
-
-  const gridLines = [0, 0.5, 1].map((frac) => ({
-    y: BAR_TOP + BAR_PLOT_H * (1 - frac),
-    label: frac === 0 ? '0' : formatTokens(Math.round(yMax * frac))
-  }))
-
-  return { bars, gridLines, yMax }
-})
-
-// ---- 5 轴效率雷达（不显示数值占比） + 右侧 3×2 条形场景 ----
-const RADAR_CX = 114
-const RADAR_CY = 102
-const RADAR_R = 60
-
-function polarPoint(index: number, total: number, radius: number): { x: number; y: number } {
-  const angle = -Math.PI / 2 + (index * 2 * Math.PI) / total
-  return {
-    x: RADAR_CX + radius * Math.cos(angle),
-    y: RADAR_CY + radius * Math.sin(angle)
-  }
-}
-
-const radarLayout = computed(() => {
-  const axes = stats.value?.radar ?? []
-  const n = axes.length || 5
-  const rings = [0.25, 0.5, 0.75, 1].map((frac) => {
-    return Array.from({ length: n }, (_, i) => {
-      const p = polarPoint(i, n, RADAR_R * frac)
-      return `${p.x.toFixed(1)},${p.y.toFixed(1)}`
-    }).join(' ')
-  })
-
-  const spokes = axes.map((axis, i) => {
-    const outer = polarPoint(i, n, RADAR_R)
-    const labelPt = polarPoint(i, n, RADAR_R + 18)
-    const valPt = polarPoint(i, n, RADAR_R * (Math.max(6, axis.value) / 100))
-    const anchor =
-      Math.abs(outer.x - RADAR_CX) < 8
-        ? 'middle'
-        : outer.x > RADAR_CX
-          ? 'start'
-          : 'end'
-    const dy = outer.y < RADAR_CY - 20 ? -2 : outer.y > RADAR_CY + 20 ? 8 : 3
-    return { axis, outer, labelPt, valPt, anchor, dy, index: i }
-  })
-
-  const polygonPoints = spokes.map((s) => `${s.valPt.x.toFixed(1)},${s.valPt.y.toFixed(1)}`).join(' ')
-  return { rings, spokes, polygonPoints }
-})
-
+const barLayout = computed(() => buildBarLayout(activeSeries.value))
+const radarLayout = computed(() => buildRadarLayout(stats.value?.radar ?? []))
 const kindGridRows = computed(() => (stats.value?.byKind ?? []).slice(0, 6))
+const maxKindTokens = computed(() => Math.max(1, ...kindGridRows.value.map((r) => r.totalTokens)))
 
-const maxKindTokens = computed(() => {
-  return Math.max(1, ...kindGridRows.value.map((r) => r.totalTokens))
-})
-
-// ---- 通用毛玻璃 V 尖角浮层定位 ----
 function showPopoverAtClientPoint(
   anchorRect: { left: number; top: number; width: number; height: number },
   title: string,
-  rows: { label: string; value: string }[],
+  rows: PopoverRow[],
   flipThreshold = 68,
   titleRight?: string
 ): void {
   const stage = stageRef.value
   if (!stage) return
-  const stageRect = stage.getBoundingClientRect()
-  const rawX = anchorRect.left + anchorRect.width / 2 - stageRect.left
-  const rawTopY = anchorRect.top - stageRect.top
-  const rawBottomY = anchorRect.top + anchorRect.height - stageRect.top
-
-  const halfPopW = 92
-  const clampedX = Math.min(Math.max(halfPopW, rawX), Math.max(halfPopW, stageRect.width - halfPopW))
-  const caretOffsetPx = Math.min(Math.max(-68, rawX - clampedX), 68)
-  const flipped = rawTopY < flipThreshold
-
-  popover.value = {
-    leftPx: clampedX,
-    topPx: flipped ? rawBottomY + 8 : rawTopY - 8,
-    flipped,
-    caretOffsetPx,
-    title,
-    titleRight,
-    rows
-  }
+  popover.value = computePopoverState(stage.getBoundingClientRect(), anchorRect, title, rows, flipThreshold, titleRight)
 }
 
 function onHeatHover(event: MouseEvent, cell: HeatCell): void {
   const el = event.currentTarget as Element | null
   if (!el) return
   const pt = cell.point
-  showPopoverAtClientPoint(
-    el.getBoundingClientRect(),
-    pt.date,
-    [
-      { label: '缓存命中', value: formatTokens(pt.cachedTokens) },
-      { label: '调用次数', value: `${pt.calls} 次` },
-      { label: '估算费用', value: `¥${formatYuan(pt.estCostYuan)}` }
-    ],
-    -56,
-    formatTokens(pt.totalTokens)
-  )
+  showPopoverAtClientPoint(el.getBoundingClientRect(), pt.date, buildHeatPopoverRows(pt), -56, formatTokens(pt.totalTokens))
 }
 
 function onBarHover(event: MouseEvent, bar: StackedBarGeom): void {
@@ -389,71 +163,23 @@ function onBarHover(event: MouseEvent, bar: StackedBarGeom): void {
   showPopoverAtClientPoint(
     { left: rect.left, top: topAnchorY, width: rect.width, height: 14 },
     pt.key,
-    [
-      { label: '缓存命中', value: formatTokens(pt.cachedTokens) },
-      { label: '新增输入', value: formatTokens(pt.inputFreshTokens) },
-      { label: '模型输出', value: formatTokens(pt.outputTokens) },
-      { label: '调用次数', value: `${pt.calls} 次` },
-      { label: '估算费用', value: `¥${formatYuan(pt.estCostYuan)}` }
-    ],
+    buildBarPopoverRows(pt),
     44,
     formatTokens(pt.totalTokens)
   )
-}
-
-function radarHintValue(axis: AiUsageRadarAxis): { label: string; value: string }[] {
-  const s = stats.value?.summary
-  if (!s) return [{ label: axis.label, value: axis.display }]
-  switch (axis.key) {
-    case 'cacheHit':
-      return [
-        { label: '云端命中', value: `${formatTokens(s.cachedTokens)} / ${formatTokens(s.inputTokens)}` },
-        { label: '命中率', value: axis.display }
-      ]
-    case 'localHit':
-      return [
-        { label: '本地复用', value: `${s.localHits.toLocaleString()} 次` },
-        { label: '云端调用', value: `${s.totalCalls.toLocaleString()} 次` }
-      ]
-    case 'batchRatio':
-      return [
-        { label: '半价批量', value: `${s.batchCalls.toLocaleString()} / ${s.totalCalls.toLocaleString()} 次` },
-        { label: '占比', value: axis.display }
-      ]
-    case 'successRate':
-      return [
-        { label: '成功 / 总计', value: `${s.successCalls} / ${s.totalCalls}` },
-        { label: '失败次数', value: `${s.errorCalls} 次` }
-      ]
-    case 'costSaved':
-      return [
-        { label: '节省金额', value: `¥${formatYuan(s.savedCostYuan)}` },
-        { label: '节省比例', value: axis.display }
-      ]
-  }
 }
 
 function onRadarHover(event: MouseEvent, axis: AiUsageRadarAxis, index: number): void {
   activeRadarIndex.value = index
   const el = event.currentTarget as Element | null
   if (!el) return
-  showPopoverAtClientPoint(el.getBoundingClientRect(), axis.label, radarHintValue(axis), 48)
+  showPopoverAtClientPoint(el.getBoundingClientRect(), axis.label, buildRadarHintRows(axis, stats.value?.summary), 48)
 }
 
 function onKindHover(event: MouseEvent, row: AiUsageKindRow): void {
   const el = event.currentTarget as Element | null
   if (!el) return
-  showPopoverAtClientPoint(
-    el.getBoundingClientRect(),
-    row.label,
-    [
-      { label: '调用次数', value: `${row.calls.toLocaleString()} 次` },
-      { label: '平均耗时', value: formatLatency(row.avgLatencyMs) },
-      { label: '总 Tokens', value: formatTokens(row.totalTokens) },
-      { label: '估算费用', value: `¥${formatYuan(row.estCostYuan)}` }
-    ],
-    20
-  )
+  showPopoverAtClientPoint(el.getBoundingClientRect(), row.label, buildKindPopoverRows(row), 20)
 }
 </script>
 

@@ -44,6 +44,7 @@ vi.mock('../../src/main/services/ai/bailianClient', () => ({
 vi.mock('electron', () => ({ clipboard: {}, ClipboardItem: class {}, nativeImage: {}, shell: {} }))
 
 const emb = await import('../../src/main/services/ai/embeddingService')
+const { ASSISTANT_TOOLS } = await import('../../src/main/services/ai/harness/tools')
 const { findIndexedUpload, saveEmbedding } = await import('../../src/main/repositories/aiSearchRepository')
 const { ask, answer, listMessages } = await import('../../src/main/services/ai/assistantService')
 
@@ -207,11 +208,13 @@ describe('语义检索和按图找相似', () => {
     expect((await answer(id)).text).toBe('蓝色')
     expect(chat).toHaveBeenCalledTimes(1)
     const payload = chat.mock.calls[0][0]
-    expect(payload.tools).toBeUndefined()
+    expect(payload.tools).toEqual(ASSISTANT_TOOLS)
+    expect(payload.messages.filter((m: { role: string }) => m.role === 'system')).toHaveLength(1)
     expect(payload.messages.at(-1)).toEqual({ role: 'user', content: [
       { type: 'image_url', image_url: { url: q.message.image } },
       { type: 'text', text: expect.stringContaining(prompt.text) }
     ] })
+    expect((payload.messages.at(-1) as { content: Array<{ text?: string }> }).content[1]?.text).toContain('<context>')
     expect(embedCalls).toEqual([])
     await ask({ ...base, conversationId: id, text: '刚才的答案是什么？' })
     await answer(id)
@@ -220,10 +223,10 @@ describe('语义检索和按图找相似', () => {
     expect(followup).not.toContain('base64,')
   })
 
-  it('模型直接报数量时按本轮原文实际检索，R-18 只命中本地元数据，复核状态在历史卡片中也生效', async () => {
+  it('模型直接报数量时触发纠偏重搜，R-18 只命中本地元数据，复核状态在历史卡片中也生效', async () => {
     script.push(
       { content: '找到 100 张。（给用户看了 12 张图：#99「不真实.jpg」）' },
-      { tool_calls: [{ id: 'verify', type: 'function', function: { name: 'search_images', arguments: '{"contrast":["红发少女"]}' } }] }
+      { tool_calls: [{ id: 'verify', type: 'function', function: { name: 'search_images', arguments: '{"semantic":"蓝发女孩子","contrast":["红发少女"]}' } }] }
     )
     const q = await ask({ conversationId: null, text: '蓝发女孩子', scope: null, includeR18: true })
     const reply = await answer(q.conversation.id)

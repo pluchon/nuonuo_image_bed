@@ -22,7 +22,7 @@ afterAll(async () => { await closeDatabase(); rmSync(temp,{recursive:true,force:
 it('接近上限时自动分批精简，故障后复用已保存的摘要，保留最近的原文', async () => {
   const c = await insertConversation('精简',null)
   const turns: HistoryTurn[] = []
-  for (let i=0; i<8; i++) {
+  for (let i=0; i<12; i++) {
     const payload = '甲'.repeat(24000)
     await insertMessage(c.id,'USER',{text:payload})
     const row = await insertMessage(c.id,'ASSISTANT',{text:'回答'})
@@ -46,7 +46,7 @@ it('接近上限时自动分批精简，故障后复用已保存的摘要，保�
   const result = await workingHistory(turns,3000,false)
   expect(JSON.stringify(result.messages.slice(0, 2))).toContain('合并后的摘要')
   expect(result.messages.at(-1)).toEqual(turns.at(-1)?.messages.at(-1))
-  expect(rows).toHaveLength(16)
+  expect(rows).toHaveLength(24)
   await workingHistory(turns,0,true)
   mock.mockClear()
   expect((await workingHistory(turns,0,true)).changed).toBe(false)

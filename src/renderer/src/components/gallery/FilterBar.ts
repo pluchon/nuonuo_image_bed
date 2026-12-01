@@ -1,5 +1,13 @@
-import { computed, defineComponent, onBeforeUnmount, ref, watch } from 'vue'
-import { FILTER_MAX, type DirCountVO, type DirKeyDTO, type MoreFilterDTO } from '@shared/api'
+import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import {
+  COLOR_BUCKETS,
+  COLOR_BUCKET_META,
+  FILTER_MAX,
+  type ColorBucket,
+  type DirCountVO,
+  type DirKeyDTO,
+  type MoreFilterDTO
+} from '@shared/api'
 import { SCAN_FORMATS, type SortKey } from '@shared/settings'
 import { fetchUntaggedDirs } from '@/api/edit'
 import { useFoldersStore } from '@/stores/folders'
@@ -20,8 +28,8 @@ const SORT_OPTIONS: Array<{ key: SortKey; label: string }> = [
 
 type MoreKey = keyof MoreFilterDTO
 
-// 更多筛选的分组和选项（照原型 MF）
-const MORE_SECTIONS: Array<{ key: MoreKey; title: string; opts: Array<{ value: string; label: string }> }> = [
+// 更多筛选的分组和选项（照原型 MF；色调使用独立色点行呈现）
+const MORE_SECTIONS: Array<{ key: Exclude<MoreKey, 'color'>; title: string; opts: Array<{ value: string; label: string }> }> = [
   { key: 'fmt', title: '格式', opts: SCAN_FORMATS.map((value) => ({ value, label: value })) },
   {
     key: 'ori',
@@ -61,6 +69,11 @@ const MORE_SECTIONS: Array<{ key: MoreKey; title: string; opts: Array<{ value: s
     ]
   }
 ]
+
+const COLOR_OPTIONS: Array<{ key: ColorBucket; label: string; hex: string }> = COLOR_BUCKETS.map((key) => ({
+  key,
+  ...COLOR_BUCKET_META[key]
+}))
 
 // 搜索输入停顿多久再查（毫秒）
 const SEARCH_DELAY = 200
@@ -115,6 +128,30 @@ export default defineComponent({
       if (timer) clearTimeout(timer)
       draft.value = ''
       open.value = null
+    })
+    watch(open, async (key) => {
+      if (!key) return
+      await nextTick()
+      if (open.value !== key) return
+      const bar = searchInput.value?.closest('.filter-bar')
+      const pop = bar?.querySelector<HTMLElement>(`[data-dd="${key}"] .filter-bar__pop`)
+      if (!pop) return
+      pop.style.removeProperty('--pop-shift')
+      pop.style.removeProperty('--arrow-shift')
+      const rect = pop.getBoundingClientRect()
+      const margin = 10
+      let shift = 0
+      if (rect.left < margin) {
+        shift = margin - rect.left
+      } else if (rect.right > window.innerWidth - margin) {
+        shift = window.innerWidth - margin - rect.right
+      }
+      if (shift !== 0) {
+        const maxArrow = Math.max(0, rect.width / 2 - 18)
+        const arrowShift = Math.max(-maxArrow, Math.min(maxArrow, -shift))
+        pop.style.setProperty('--pop-shift', `${shift}px`)
+        pop.style.setProperty('--arrow-shift', `${arrowShift}px`)
+      }
     })
 
     const isCategory = computed(() => viewStore.view === 'dir' && viewStore.dir?.kind === 'category')
@@ -309,6 +346,16 @@ export default defineComponent({
           list.push({ key: `m${sec.key}${v}`, kind: sec.title, label, bg: 'var(--c-b-BBD5EE)', ink: 'var(--c-i-1F5A8A)', remove: () => toggleMore(sec.key, v) })
         }
       }
+      for (const c of gallery.more.color ?? []) {
+        list.push({
+          key: `mcolor${c}`,
+          kind: '色调',
+          label: COLOR_BUCKET_META[c]?.label ?? c,
+          bg: 'var(--c-b-BBD5EE)',
+          ink: 'var(--c-i-1F5A8A)',
+          remove: () => toggleMore('color', c)
+        })
+      }
       if (gallery.onlyR18) {
         list.push({ key: 'r18', kind: '只看', label: 'R-18', bg: 'var(--c-b-F2C6D4)', ink: 'var(--c-i-A23D62)', remove: toggleR18 })
       }
@@ -341,6 +388,7 @@ export default defineComponent({
       sortLabel,
       sortOptions: SORT_OPTIONS,
       moreSections: MORE_SECTIONS,
+      colorOptions: COLOR_OPTIONS,
       max: FILTER_MAX,
       showR18,
       showTags,

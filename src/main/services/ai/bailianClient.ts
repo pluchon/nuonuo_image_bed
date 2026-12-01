@@ -1,6 +1,6 @@
 import OpenAI from 'openai'
 import type { AiReplyCacheUsage } from '@shared/api'
-import { BAILIAN_CONFIG, CACHE_HIT_CHECK, readCloudCredentials } from '../../config/cloudConfig'
+import { BAILIAN_CONFIG, CACHE_HIT_CHECK, CHAT_SAMPLING, readCloudCredentials } from '../../config/cloudConfig'
 import { getLogger } from '../../common/logger'
 import { findRecentUsage, insertApiUsage } from '../../repositories/apiUsageRepository'
 import { assertCacheMarks, type PromptMessage } from './promptPrefix'
@@ -51,7 +51,9 @@ export interface ChatCallInput extends CallMeta {
   timeoutMs?: number
   maxTokens?: number
   temperature?: number
+  topP?: number
   presencePenalty?: number
+  frequencyPenalty?: number
   parallelToolCalls?: boolean
   enableThinking?: boolean
   thinkingBudget?: number
@@ -139,8 +141,11 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
   const t0 = Date.now()
   try {
     const defaultChatSampling = input.kind === 'chat' && !input.requiredTool && !input.enableThinking
-    const temperature = input.temperature ?? (defaultChatSampling ? 0.78 : undefined)
-    const presencePenalty = input.presencePenalty ?? (defaultChatSampling ? 0.25 : undefined)
+    const defaults = defaultChatSampling ? CHAT_SAMPLING.conversational : undefined
+    const temperature = input.temperature ?? defaults?.temperature
+    const topP = input.topP ?? defaults?.topP
+    const presencePenalty = input.presencePenalty ?? defaults?.presencePenalty
+    const frequencyPenalty = input.frequencyPenalty ?? defaults?.frequencyPenalty
     const body = {
       model: input.model,
       messages: input.messages,
@@ -153,7 +158,9 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
       ...(input.requiredTool ? { tool_choice: { type: 'function', function: { name: input.requiredTool } } } : {}),
       ...(input.maxTokens !== undefined ? { max_tokens: input.maxTokens } : {}),
       ...(temperature !== undefined ? { temperature } : {}),
+      ...(topP !== undefined ? { top_p: topP } : {}),
       ...(presencePenalty !== undefined ? { presence_penalty: presencePenalty } : {}),
+      ...(frequencyPenalty !== undefined ? { frequency_penalty: frequencyPenalty } : {}),
       // 百炼扩展参数放在顶层
       enable_thinking: input.enableThinking === true,
       ...(input.enableThinking && input.thinkingBudget ? { thinking_budget: input.thinkingBudget } : {})

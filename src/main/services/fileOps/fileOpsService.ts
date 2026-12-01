@@ -20,8 +20,8 @@ import {
   updateOpStatus,
   type FileOpEntity
 } from '../../repositories/fileOpRepository'
-import { findFileLocation } from '../../repositories/galleryRepository'
-import { filesForAction } from '../galleryService'
+import { findFileLocation, findRowsByFileIds } from '../../repositories/galleryRepository'
+import { filesForAction, offlineRoots } from '../galleryService'
 import { recoverJournalOp, verifyImageFile } from './fileOpRecovery'
 import { muteWhile } from '../scan/watchService'
 
@@ -79,27 +79,22 @@ function reason(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-// 删除：先写日志、在库里把这些位置藏起来，过一会儿再真正放进系统回收站（期间可以撤销）
-// 在源目录、类目录里只删这个目录里的位置；其他视图删这张图的全部位置。目录找不到的位置不动
-export async function deleteImages(query: GalleryQueryDTO, rawIds: unknown): Promise<DeleteResultVO> {
-  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.some((v) => !Number.isInteger(v))) {
-    throw new BizError('BAD_REQUEST', '没有选中图片')
-  }
-  const ids = [...new Set(rawIds as number[])]
-  if (ids.length > MAX_BATCH) {
-    throw new BizError('BAD_REQUEST', `一次最多删 ${MAX_BATCH} 张`)
-  }
-  const rows = await filesForAction(query, ids)
-  const usable = rows.filter((r) => !r.offline)
-  if (usable.length === 0) {
-    throw new BizError(rows.length > 0 ? 'DEPENDENCY_FAILED' : 'NOT_FOUND', rows.length > 0 ? '源目录找不到，删不了' : '这些图已经不在图库里了')
-  }
+interface DeletableFileRow {
+  imageId: number
+  fileId: number
+  rootPath: string
+  relPath: string
+  contentHash: string
+}
+
+// 共享删除核心：写 WAL 日志、库内隐藏文件记录，延迟进回收站以支持撤销
+async function deleteByFileRows(usable: DeletableFileRow[], summary: string, skipped = 0): Promise<DeleteResultVO> {
   const images = new Set(usable.map((r) => r.imageId)).size
   const { db } = getDatabase()
   const batchId = await db.transaction(async (tx) => {
     const id = await insertBatch(
       tx,
-      `删除 ${images} 张`,
+      summary,
       usable.map((r) => ({
         opType: 'DELETE' as const,
         imageFileId: r.fileId,
@@ -121,7 +116,41 @@ export async function deleteImages(query: GalleryQueryDTO, rawIds: unknown): Pro
       void commitDelete(batchId).catch((err: unknown) => log.error(`删除批次 ${batchId} 执行失败`, err))
     }, TRASH_DELAY_MS)
   )
-  return { batchId, images, skipped: rows.length - usable.length }
+  return { batchId, images, skipped }
+}
+
+// 删除：先写日志、在库里把这些位置藏起来，过一会儿再真正放进系统回收站（期间可以撤销）
+// 在源目录、类目录里只删这个目录里的位置；其他视图删这张图的全部位置。目录找不到的位置不动
+export async function deleteImages(query: GalleryQueryDTO, rawIds: unknown): Promise<DeleteResultVO> {
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.some((v) => !Number.isInteger(v))) {
+    throw new BizError('BAD_REQUEST', '没有选中图片')
+  }
+  const ids = [...new Set(rawIds as number[])]
+  if (ids.length > MAX_BATCH) {
+    throw new BizError('BAD_REQUEST', `一次最多删 ${MAX_BATCH} 张`)
+  }
+  const rows = await filesForAction(query, ids)
+  const usable = rows.filter((r) => !r.offline)
+  if (usable.length === 0) {
+    throw new BizError(rows.length > 0 ? 'DEPENDENCY_FAILED' : 'NOT_FOUND', rows.length > 0 ? '源目录找不到，删不了' : '这些图已经不在图库里了')
+  }
+  const images = new Set(usable.map((r) => r.imageId)).size
+  return deleteByFileRows(usable, `删除 ${images} 张`, rows.length - usable.length)
+}
+
+// 按特定文件位置 id 列表删除：仅删除指定副本位置，不误删同一 imageId 下的其他副本
+export async function deleteImageFiles(rawFileIds: unknown): Promise<DeleteResultVO> {
+  if (!Array.isArray(rawFileIds) || rawFileIds.length === 0 || rawFileIds.some((v) => !Number.isInteger(v))) {
+    throw new BizError('BAD_REQUEST', '没有选中文件')
+  }
+  const fileIds = [...new Set(rawFileIds as number[])]
+  const rows = await findRowsByFileIds(fileIds)
+  const offline = await offlineRoots(rows, { fresh: true })
+  const usable = rows.filter((r) => !offline.has(r.rootId))
+  if (usable.length === 0) {
+    throw new BizError(rows.length > 0 ? 'DEPENDENCY_FAILED' : 'NOT_FOUND', rows.length > 0 ? '源目录找不到，删不了' : '这些文件已经不在图库里了')
+  }
+  return deleteByFileRows(usable, `清理 ${usable.length} 个重复文件`, rows.length - usable.length)
 }
 
 // 撤销还没执行的删除：文件记录恢复（文件还在就是正常，不在就是找不到），日志标成已撤销

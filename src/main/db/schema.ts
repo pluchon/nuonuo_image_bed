@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm'
+import type { ColorBucket } from '../../shared/api'
 import {
   bigint,
   boolean,
@@ -119,6 +120,7 @@ export const image = pgTable(
     // 拍摄时间与拍摄信息（机身、镜头、焦距、光圈、快门、ISO），没有 EXIF 时为空
     takenAt: timestamp('taken_at', { withTimezone: true }),
     exif: jsonb('exif'),
+    dominantColors: jsonb('dominant_colors').$type<ColorBucket[]>(),
     thumbReady: smallint('thumb_ready').notNull().default(0)
   },
   (t) => [

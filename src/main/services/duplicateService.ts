@@ -1,0 +1,290 @@
+import { basename, dirname, extname, join } from 'node:path'
+import { and, asc, eq } from 'drizzle-orm'
+import type { DuplicateGroupVO, DuplicateItemVO, DuplicateScanVO, ThumbState } from '@shared/api'
+import { pathKey } from '../common/pathUtil'
+import { EMBEDDING_CONFIG } from '../config/cloudConfig'
+import { getDatabase } from '../db/client'
+import { image, imageEmbedding, imageFile, libraryRoot } from '../db/schema'
+import { THUMB_FAILED, THUMB_READY } from '../repositories/imageRepository'
+
+const SIMILAR_COSINE_THRESHOLD = 0.94
+const ASPECT_DIFF_MAX = 0.15
+const LOSSLESS_FORMATS = new Set(['PNG', 'BMP', 'RAW', 'TIFF'])
+
+export interface DuplicateSourceRecord {
+  imageId: number
+  fileId: number
+  rootId: number
+  rootKind: 'SOURCE' | 'CATEGORY'
+  rootPath: string
+  relPath: string
+  status: 'NORMAL' | 'MISSING' | 'DELETED'
+  displayName: string | null
+  format: string
+  width: number | null
+  height: number | null
+  byteSize: number
+  contentHash: string
+  thumbReady: number
+  isR18: boolean
+  createTime: Date
+}
+
+interface NormalizedCandidate {
+  rep: DuplicateSourceRecord
+  unitVector: Float64Array
+  aspect: number
+  locations: Array<{ dirKey: string; stemKey: string; format: string }>
+}
+
+function thumbOf(ready: number): ThumbState {
+  return ready === THUMB_READY ? 'READY' : ready === THUMB_FAILED ? 'FAILED' : 'PENDING'
+}
+
+function toDuplicateItem(record: DuplicateSourceRecord, recommended: boolean): DuplicateItemVO {
+  return {
+    imageId: record.imageId,
+    fileId: record.fileId,
+    name: record.displayName ?? basename(record.relPath),
+    path: join(record.rootPath, record.relPath),
+    format: record.format,
+    width: record.width,
+    height: record.height,
+    byteSize: record.byteSize,
+    hash: record.contentHash,
+    thumb: thumbOf(record.thumbReady),
+    recommended
+  }
+}
+
+function toUnitVector(values: readonly number[]): Float64Array | null {
+  if (values.length === 0) return null
+  let normSq = 0
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i]
+    if (!Number.isFinite(v)) return null
+    normSq += v * v
+  }
+  if (normSq <= 0) return null
+  const invNorm = 1 / Math.sqrt(normSq)
+  const out = new Float64Array(values.length)
+  for (let i = 0; i < values.length; i++) {
+    out[i] = values[i] * invNorm
+  }
+  return out
+}
+
+function dotProduct(a: Float64Array, b: Float64Array): number {
+  if (a.length !== b.length) return 0
+  let sum = 0
+  for (let i = 0; i < a.length; i++) {
+    sum += a[i] * b[i]
+  }
+  return sum
+}
+
+function isRawJpgPair(a: NormalizedCandidate, b: NormalizedCandidate): boolean {
+  for (const fa of a.locations) {
+    for (const fb of b.locations) {
+      if (fa.dirKey !== fb.dirKey || fa.stemKey !== fb.stemKey) continue
+      if ((fa.format === 'RAW' && fb.format === 'JPG') || (fa.format === 'JPG' && fb.format === 'RAW')) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function compareExactKeep(a: DuplicateSourceRecord, b: DuplicateSourceRecord): number {
+  return a.createTime.getTime() - b.createTime.getTime() || a.fileId - b.fileId
+}
+
+function compareSimilarKeep(a: DuplicateSourceRecord, b: DuplicateSourceRecord): number {
+  const pixelsA = (a.width ?? 0) * (a.height ?? 0)
+  const pixelsB = (b.width ?? 0) * (b.height ?? 0)
+  if (pixelsB !== pixelsA) return pixelsB - pixelsA
+
+  const losslessA = LOSSLESS_FORMATS.has(a.format.toUpperCase()) ? 1 : 0
+  const losslessB = LOSSLESS_FORMATS.has(b.format.toUpperCase()) ? 1 : 0
+  if (losslessB !== losslessA) return losslessB - losslessA
+
+  if (b.byteSize !== a.byteSize) return b.byteSize - a.byteSize
+  return a.imageId - b.imageId
+}
+
+function pickRepresentative(records: DuplicateSourceRecord[]): DuplicateSourceRecord {
+  return [...records].sort((a, b) => {
+    const kindDiff = (a.rootKind === 'SOURCE' ? 0 : 1) - (b.rootKind === 'SOURCE' ? 0 : 1)
+    return kindDiff || compareExactKeep(a, b)
+  })[0]
+}
+
+/**
+ * 纯函数聚簇重复与近似图：
+ * - exact：同一 imageId 在 SOURCE 源目录下存在 ≥2 条 NORMAL 记录（排除 CATEGORY 类目录副本），保留最早导入/最小 fileId；
+ * - similar：非 R-18 且有向量的图片，余弦相似度 ≥0.94 且宽高比相对差 ≤0.15（排除同目录同名 RAW+JPG），并查集聚簇后按像素总量 > 无损格式 > 体积 > imageId 最小推荐保留。
+ */
+export function clusterDuplicates(
+  records: DuplicateSourceRecord[],
+  embeddings: ReadonlyMap<number, readonly number[]>
+): DuplicateScanVO {
+  const normalRecords = records.filter((r) => r.status === 'NORMAL')
+  const groups: DuplicateGroupVO[] = []
+
+  // 1. exact：同一 imageId 的多份 SOURCE 源目录记录
+  const sourceByImage = new Map<number, DuplicateSourceRecord[]>()
+  for (const r of normalRecords) {
+    if (r.rootKind !== 'SOURCE') continue
+    const list = sourceByImage.get(r.imageId)
+    if (list) list.push(r)
+    else sourceByImage.set(r.imageId, [r])
+  }
+  for (const [imageId, list] of [...sourceByImage.entries()].sort((a, b) => a[0] - b[0])) {
+    if (list.length < 2) continue
+    const sorted = [...list].sort(compareExactKeep)
+    groups.push({
+      id: `exact-${imageId}`,
+      kind: 'exact',
+      items: sorted.map((r, idx) => toDuplicateItem(r, idx === 0))
+    })
+  }
+
+  // 2. similar：按 imageId 去重后的非 R-18 视觉近似聚类
+  const allByImage = new Map<number, DuplicateSourceRecord[]>()
+  for (const r of normalRecords) {
+    const list = allByImage.get(r.imageId)
+    if (list) list.push(r)
+    else allByImage.set(r.imageId, [r])
+  }
+
+  const candidates: NormalizedCandidate[] = []
+  for (const [imageId, list] of [...allByImage.entries()].sort((a, b) => a[0] - b[0])) {
+    const rep = pickRepresentative(list)
+    if (rep.isR18 || rep.width === null || rep.height === null || rep.width <= 0 || rep.height <= 0) {
+      continue
+    }
+    const rawVec = embeddings.get(imageId)
+    const unitVector = rawVec ? toUnitVector(rawVec) : null
+    if (!unitVector) continue
+    candidates.push({
+      rep,
+      unitVector,
+      aspect: rep.width / rep.height,
+      locations: list.map((item) => ({
+        dirKey: pathKey(dirname(join(item.rootPath, item.relPath))),
+        stemKey: basename(item.relPath, extname(item.relPath)).toLowerCase(),
+        format: item.format.toUpperCase()
+      }))
+    })
+  }
+
+  const n = candidates.length
+  const parent = Array.from({ length: n }, (_, i) => i)
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]]
+      x = parent[x]
+    }
+    return x
+  }
+  const union = (a: number, b: number): void => {
+    const ra = find(a)
+    const rb = find(b)
+    if (ra !== rb) parent[rb] = ra
+  }
+
+  for (let i = 0; i < n; i++) {
+    const ci = candidates[i]
+    for (let j = i + 1; j < n; j++) {
+      if (find(i) === find(j)) continue
+      const cj = candidates[j]
+      const aspectDiff = Math.abs(ci.aspect - cj.aspect) / Math.max(ci.aspect, cj.aspect)
+      if (aspectDiff > ASPECT_DIFF_MAX) continue
+      if (isRawJpgPair(ci, cj)) continue
+      if (dotProduct(ci.unitVector, cj.unitVector) >= SIMILAR_COSINE_THRESHOLD) {
+        union(i, j)
+      }
+    }
+  }
+
+  const components = new Map<number, DuplicateSourceRecord[]>()
+  for (let i = 0; i < n; i++) {
+    const root = find(i)
+    const list = components.get(root)
+    if (list) list.push(candidates[i].rep)
+    else components.set(root, [candidates[i].rep])
+  }
+
+  const similarGroups: DuplicateGroupVO[] = []
+  for (const members of components.values()) {
+    if (members.length < 2) continue
+    const sorted = [...members].sort(compareSimilarKeep)
+    const minImageId = Math.min(...sorted.map((m) => m.imageId))
+    similarGroups.push({
+      id: `similar-${minImageId}`,
+      kind: 'similar',
+      items: sorted.map((r, idx) => toDuplicateItem(r, idx === 0))
+    })
+  }
+  similarGroups.sort((a, b) => a.id.localeCompare(b.id))
+  groups.push(...similarGroups)
+
+  const seenCandidateFileIds = new Set<number>()
+  let reclaimableBytes = 0
+  for (const group of groups) {
+    for (const item of group.items) {
+      if (!item.recommended && !seenCandidateFileIds.has(item.fileId)) {
+        seenCandidateFileIds.add(item.fileId)
+        reclaimableBytes += item.byteSize
+      }
+    }
+  }
+
+  return { groups, reclaimableBytes }
+}
+
+/**
+ * 扫描图库中的完全重复副本与高相似图组。
+ */
+export async function findDuplicates(): Promise<DuplicateScanVO> {
+  const { db } = getDatabase()
+  const [records, embRows] = await Promise.all([
+    db
+      .select({
+        imageId: image.id,
+        fileId: imageFile.id,
+        rootId: imageFile.rootId,
+        rootKind: libraryRoot.kind,
+        rootPath: libraryRoot.path,
+        relPath: imageFile.relPath,
+        status: imageFile.status,
+        displayName: image.displayName,
+        format: image.format,
+        width: image.width,
+        height: image.height,
+        byteSize: image.byteSize,
+        contentHash: image.contentHash,
+        thumbReady: image.thumbReady,
+        isR18: image.isR18,
+        createTime: imageFile.createTime
+      })
+      .from(imageFile)
+      .innerJoin(image, eq(image.id, imageFile.imageId))
+      .innerJoin(libraryRoot, eq(libraryRoot.id, imageFile.rootId))
+      .where(and(eq(imageFile.deleteState, 0), eq(imageFile.status, 'NORMAL'), eq(image.deleteState, 0), eq(libraryRoot.deleteState, 0)))
+      .orderBy(asc(imageFile.id)),
+    db
+      .select({ imageId: imageEmbedding.imageId, embedding: imageEmbedding.embedding })
+      .from(imageEmbedding)
+      .where(and(eq(imageEmbedding.deleteState, 0), eq(imageEmbedding.model, EMBEDDING_CONFIG.model)))
+  ])
+
+  const embeddings = new Map<number, number[]>()
+  for (const row of embRows) {
+    if (Array.isArray(row.embedding)) {
+      embeddings.set(row.imageId, row.embedding)
+    }
+  }
+
+  return clusterDuplicates(records, embeddings)
+}

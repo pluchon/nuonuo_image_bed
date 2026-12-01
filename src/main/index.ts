@@ -5,14 +5,29 @@ import { fileURLToPath } from 'node:url'
 import { IpcEvent, type FileOpDoneVO, type ScanStateVO, type ThemeMode } from '@shared/api'
 import { buildDataPaths, resolveDataRoot } from './config/paths'
 import { getLogger, initLogger } from './common/logger'
+import { bumpLibraryVersion } from './common/readCache'
 import { registerIpcHandlers } from './ipc'
-import { handleLtmProtocol, registerLtmSchemePrivileges } from './protocol/ltmProtocol'
+import { configureSystemRestoreHooks } from './ipc/systemIpc'
+import { clearThumbProtocolCache, handleLtmProtocol, registerLtmSchemePrivileges } from './protocol/ltmProtocol'
 import { bootDatabase, shutdownDatabase, type DatabaseLocation } from './services/databaseService'
-import { configureFileOps, flushPendingDeletes, recoverFileOps } from './services/fileOps/fileOpsService'
+import { configureFileOps, flushPendingDeletes, recoverFileOps, settleFileOps } from './services/fileOps/fileOpsService'
 import { configureTransfer } from './services/fileOps/transferService'
 import { configureFolderOps } from './services/fileOps/folderOpsService'
 import { invalidateRootOnlineCache, originalPathOf } from './services/galleryService'
-import { configureScan, getScanState, isScanningRoot, onScanState, requeueScan, resumeScan, runQueuedScans, startScan, stopScanAndWait } from './services/scan/scanService'
+import {
+  configureScan,
+  getScanState,
+  isScanningRoot,
+  onScanState,
+  requeueScan,
+  resumeScan,
+  runQueuedScans,
+  startScan,
+  stopScan,
+  stopScanAndWait,
+  whenScanIdle
+} from './services/scan/scanService'
+import { createTaskCoordinator } from './services/taskCoordinator'
 import { configureRating, isRatingBusy, resetRatingDegradation, scheduleRating, stopRating, thresholdFromEnv } from './services/rating/ratingService'
 import { configureLook, enqueueNewImages, initLook, isLookBusy, pauseLookForSuspend, resumeLookAfterSuspend, scheduleLook, stopLook } from './services/ai/lookService'
 import { checkLooking, configureOrganize, isOrganizing, onLookResult, onRatingBatch, restoreOrganize, resumeOrganize } from './services/ai/organizeService'
@@ -47,6 +62,16 @@ const dbLocation: DatabaseLocation = {
   lockFile: paths.lockFile,
   migrationsFolder: join(app.getAppPath(), 'drizzle')
 }
+
+const coordinator = createTaskCoordinator({
+  isScanning: () => getScanState().progress !== null,
+  isRating: isRatingBusy,
+  isLooking: isLookBusy,
+  isAnswering,
+  isOrganizing,
+  isReorganizing: isResettingOrganized,
+  isEmbedding: isEmbedBusy
+})
 
 registerLtmSchemePrivileges()
 
@@ -125,7 +150,7 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
   })
   win.webContents.on('render-process-gone', (_event, details) => {
     log.error(`渲染进程退出：${details.reason}（${details.exitCode}）`)
-    if (details.reason === 'clean-exit' || closing || win.isDestroyed()) {
+    if (details.reason === 'clean-exit' || coordinator.snapshot().closing || win.isDestroyed()) {
       return
     }
     const now = Date.now()
@@ -138,7 +163,7 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
     if (reloadTimer) clearTimeout(reloadTimer)
     reloadTimer = setTimeout(() => {
       reloadTimer = null
-      if (!closing && !win.isDestroyed()) {
+      if (!coordinator.snapshot().closing && !win.isDestroyed()) {
         log.info('尝试自动重载渲染进程')
         win.webContents.reload()
       }
@@ -212,14 +237,17 @@ async function bootstrap(): Promise<void> {
   log.info(`启动，数据目录：${paths.root}`)
   const [state] = await Promise.all([bootDatabase(dbLocation), initAiCredentialSettings(paths.root)])
   handleLtmProtocol(paths.thumbs, paths.backgrounds, originalPathOf)
-  configureScan({ thumbsDir: paths.thumbs, categoryHomeOverride: paths.categoryHomeOverride, canRunAuto: () => !isOrganizing() && !isResettingOrganized() })
-  let queueingAfterRating = 0
+  configureScan({
+    thumbsDir: paths.thumbs,
+    categoryHomeOverride: paths.categoryHomeOverride,
+    canRunAuto: () => coordinator.canRunAutoScan()
+  })
   // 本地分级：扫描进行中让路；判出 R-18 时通知界面刷新
   configureRating({
     modelsRoot: paths.models,
     thumbsDir: paths.thumbs,
     workerPath: join(currentDir, 'ratingWorker.js'),
-    canRun: () => getScanState().progress === null,
+    canRun: () => coordinator.canRunRating(),
     threshold: thresholdFromEnv(process.env.LTM_R18_THRESHOLD),
     onR18: (count) => broadcast(IpcEvent.ratingR18, count),
     onProgress: (p) => broadcast(IpcEvent.ratingProgress, p),
@@ -233,12 +261,12 @@ async function bootstrap(): Promise<void> {
     },
     // 一轮判完：补语义向量，一键整理看看能不能收尾
     onDone: () => {
-      queueingAfterRating++
+      coordinator.markQueueingAfterRating(true)
       void enqueueNewImages()
         .catch((err: unknown) => log.error('排看图队列失败', err))
         .finally(() => {
-          queueingAfterRating--
-          scheduleEmbedding()
+          coordinator.markQueueingAfterRating(false)
+          if (coordinator.canRunEmbedding()) scheduleEmbedding()
         })
       void onRatingBatch().catch((err: unknown) => log.error('一键整理补图失败', err))
     }
@@ -246,18 +274,18 @@ async function bootstrap(): Promise<void> {
   configureEmbedding({
     thumbsDir: paths.thumbs,
     tempDir: join(paths.root, 'tmp'),
-    canRun: () => getScanState().progress === null && !isRatingBusy() && !isAnswering() && queueingAfterRating === 0
+    canRun: () => coordinator.canRunEmbedding()
   })
   // 诺诺看图：扫描进行中让路；队列变化和新建议推给界面
   configureLook({
     thumbsDir: paths.thumbs,
     tempDir: join(paths.root, 'tmp'),
-    canRun: () => getScanState().progress === null,
+    canRun: () => coordinator.canRunLook(),
     // 本地分级还在跑：后面还会有图补进批量，先不急着提交不满一批的
-    moreLater: () => isRatingBusy(),
+    moreLater: () => coordinator.hasMoreLookLater(),
     onState: (state) => {
       broadcast(IpcEvent.lookState, state)
-      if (!isRatingBusy()) scheduleEmbedding()
+      if (coordinator.canRunEmbedding()) scheduleEmbedding()
       // 一键整理在等看图：看完了就出方案
       void checkLooking().catch((err: unknown) => log.error('一键整理检查看图进度失败', err))
     },
@@ -282,8 +310,8 @@ async function bootstrap(): Promise<void> {
     if (scanning && !state.progress) {
       invalidateRootOnlineCache()
       void syncWatching()
-      scheduleRating()
-      scheduleLook()
+      if (coordinator.canRunRating()) scheduleRating()
+      if (coordinator.canRunLook()) scheduleLook()
     }
     scanning = state.progress !== null
   })
@@ -291,6 +319,7 @@ async function bootstrap(): Promise<void> {
   configureFileOps({ trash: trashFunction(), onDone: broadcastFileOpDone })
   configureTransfer(paths.categoryHomeOverride)
   configureFolderOps(paths.categoryHomeOverride)
+  configureSystemRestoreHooks({ stopServices: stopServicesForRestore, startServices: startServicesAfterRestore })
   registerIpcHandlers(paths, dbLocation, async () => {
     await restoreLibrary()
     await resumeLibraryServices()
@@ -299,17 +328,20 @@ async function bootstrap(): Promise<void> {
   createMainWindow(await initialTheme(state === 'READY'))
   powerMonitor.on('suspend', () => {
     log.info('系统进入休眠，暂停后台监听与看图调度')
+    coordinator.setSuspended(true)
     pauseLookForSuspend()
     void stopWatching()
   })
   powerMonitor.on('resume', () => {
     log.info('系统已唤醒，恢复后台监听与任务调度')
+    coordinator.setSuspended(false)
     invalidateRootOnlineCache()
     void syncWatching()
     resumeLookAfterSuspend()
     resetRatingDegradation()
     scheduleRating()
     scheduleEmbedding()
+    runQueuedScans()
     void resumeOrganize()
   })
   powerMonitor.on('shutdown', () => {
@@ -337,19 +369,60 @@ async function restoreLibrary(): Promise<void> {
 
 // 启动后延迟安排一次自动快照（不阻塞启动，也不阻止进程退出）
 let snapshotTimer: ReturnType<typeof setTimeout> | null = null
+function clearAutoSnapshotTimer(): void {
+  if (snapshotTimer) {
+    clearTimeout(snapshotTimer)
+    snapshotTimer = null
+  }
+}
+
 function scheduleAutoSnapshot(): void {
-  if (closing || snapshotTimer || process.env.LTM_FAKE_TRASH_DIR) return
+  const snap = coordinator.snapshot()
+  if (snap.closing || snap.suspended || snapshotTimer || process.env.LTM_FAKE_TRASH_DIR) return
   snapshotTimer = setTimeout(() => {
     snapshotTimer = null
-    if (!closing) {
+    const current = coordinator.snapshot()
+    if (!current.closing && !current.suspended) {
       void rotateAutoSnapshot(join(paths.root, 'snapshots')).catch((err: unknown) => log.warn('自动快照失败', err))
     }
   }, 15_000)
   snapshotTimer.unref()
 }
 
+async function waitUntilIdle(ready: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!ready() && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+async function stopServicesForRestore(): Promise<void> {
+  clearAutoSnapshotTimer()
+  coordinator.setSuspended(true)
+  await stopWatching().catch((err: unknown) => log.warn('恢复前停止目录监听失败', err))
+  await flushPendingDeletes().catch((err: unknown) => log.warn('恢复前执行删除失败', err))
+  await settleFileOps().catch((err: unknown) => log.warn('恢复前等待文件操作失败', err))
+  stopScan()
+  await whenScanIdle().catch((err: unknown) => log.warn('恢复前等待扫描结束失败', err))
+  await stopDreaming().catch((err: unknown) => log.warn('恢复前停止做梦失败', err))
+  pauseLookForSuspend()
+  await waitUntilIdle(() => !isRatingBusy() && !isLookBusy() && !isEmbedBusy() && !isAnswering())
+  await waitForAiCredentialSaves().catch((err: unknown) => log.warn('恢复前等待保存凭证失败', err))
+}
+
+async function startServicesAfterRestore(): Promise<void> {
+  coordinator.setSuspended(false)
+  bumpLibraryVersion()
+  invalidateRootOnlineCache()
+  clearThumbProtocolCache()
+  await restoreLibrary()
+  resumeLookAfterSuspend()
+  resetRatingDegradation()
+  await resumeLibraryServices()
+}
+
 async function resumeLibraryServices(): Promise<void> {
-  if (closing) return
+  if (coordinator.snapshot().closing || coordinator.snapshot().suspended) return
   // 扫描断点优先，避免先排启动扫描，再重复排一次断点里的扫描。
   const scanResumed = await resumeScan().catch((err: unknown) => {
     log.warn('接着上次的扫描失败', err)
@@ -361,10 +434,10 @@ async function resumeLibraryServices(): Promise<void> {
   scheduleRating()
   // 看图队列：上次没做完的接着做，查已提交的批量任务
   await initLook().catch((err: unknown) => log.error('看图队列启动失败', err))
-  if (closing) return
+  if (coordinator.snapshot().closing || coordinator.snapshot().suspended) return
   await resumeOrganize().catch((err: unknown) => log.error('继续一键整理失败', err))
   // 做梦：几分钟没操作、扫描分级看图对话都不在跑时，把事件整理成记忆和核心档案
-  startDreaming({ isBusy: () => getScanState().progress !== null || isRatingBusy() || isLookBusy() || isAnswering() || isEmbedBusy() })
+  startDreaming({ isBusy: () => !coordinator.canRunDream() })
   // 上次没补完的向量接着补
   scheduleEmbedding()
   scheduleAutoSnapshot()
@@ -390,17 +463,13 @@ app.on('before-quit', () => markQuitting())
 
 // 退出前关闭数据库并释放锁，确保写入落盘
 const SHUTDOWN_TIMEOUT_MS = 12_000
-let closing = false
 app.on('will-quit', (event) => {
-  if (closing) {
+  if (coordinator.snapshot().closing) {
     return
   }
-  closing = true
+  coordinator.setClosing(true)
   event.preventDefault()
-  if (snapshotTimer) {
-    clearTimeout(snapshotTimer)
-    snapshotTimer = null
-  }
+  clearAutoSnapshotTimer()
   const lookingStopped = stopLook().catch((err: unknown) => log.warn('退出前停止看图失败', err))
   const embeddingStopped = stopEmbedding().catch((err: unknown) => log.warn('退出前停止向量索引失败', err))
   // 等着进回收站的删除马上执行，再让扫描停下（手上的文件写完），最后关数据库
