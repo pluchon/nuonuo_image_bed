@@ -351,7 +351,7 @@ describe('诺诺助手', () => {
     expect(firstMsgs[0].role).toBe('system')
     const sys = JSON.stringify(firstMsgs[0].content)
     expect(sys).toContain('ephemeral')
-    expect(sys).toContain('核心档案（第 1 版）')
+    expect(sys).toContain('## 核心档案')
     expect(sys).toContain('甘雨')
     // 只用在 R-18 图上的标签不进词表
     expect(sys).not.toContain('只在R18')

@@ -788,7 +788,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
   it('移除 reply_with_followup 后走原生流式正文输出，且工具 Schema 单源一致', async () => {
     expect(ASSISTANT_TOOL_MAP.has('reply_with_followup')).toBe(false)
     expect(ASSISTANT_TOOLS).toEqual(SCHEMA_ASSISTANT_TOOLS)
-    expect(PERSONA_FEW_SHOT_MESSAGES).toHaveLength(10)
+    expect(PERSONA_FEW_SHOT_MESSAGES).toHaveLength(12)
     expect(ASSISTANT_RULES.length).toBeLessThan(1200)
     expect(ASSISTANT_RULES).not.toContain('——')
 

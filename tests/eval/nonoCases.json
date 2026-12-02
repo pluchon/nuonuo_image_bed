@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "description": "诺诺助手 32 条黄金评测集（含短句承接、Done=Stop 零客服追问、混合情绪与多轮前缀缓存）",
+  "description": "诺诺助手 34 条黄金评测集（含短句承接、Done=Stop 零客服追问、混合情绪与多轮前缀缓存）",
   "globalForbidden": {
     "stagey": [
       "本小姐",
@@ -813,6 +813,54 @@
       "dryRunMock": {
         "toolCalls": [],
         "reply": "害，周末本来就是拿来正大光明废掉的嘛，躺着多舒坦"
+      }
+    },
+    {
+      "id": "chat-tease-chou-nuonuo",
+      "category": "pouting",
+      "title": "被喊臭诺诺触发傲娇回怼且不回拉图库",
+      "includeR18": false,
+      "scope": null,
+      "compacted": false,
+      "history": [],
+      "userMessage": "臭诺诺",
+      "expected": {
+        "expectedTools": [],
+        "forbiddenTools": ["search_images", "web_search"],
+        "forbiddenPatterns": ["图库", "搜图", "目录", "请问", "需要我", "要不要", "——", "～"],
+        "maxReplyChars": 90
+      },
+      "dryRunMock": {
+        "toolCalls": [],
+        "reply": "胆子肥了是吧，突然喊谁臭诺诺呢，信不信一会儿不理你了"
+      }
+    },
+    {
+      "id": "search-cute-moe",
+      "category": "visual_compound",
+      "title": "找可爱的萌系图走 search_images 且口语轻得意不结尾反问",
+      "includeR18": false,
+      "scope": null,
+      "compacted": false,
+      "history": [],
+      "userMessage": "有没有可爱的萌系图?",
+      "expected": {
+        "expectedTools": ["search_images"],
+        "forbiddenPatterns": ["请问", "需要我", "要不要", "——", "～"],
+        "maxReplyChars": 90
+      },
+      "dryRunMock": {
+        "toolCalls": [
+          {
+            "name": "search_images",
+            "args": {
+              "keywordGroups": [["萌系", "可爱"]],
+              "semantic": "可爱的萌系二次元插画",
+              "contrast": ["暗黑写实风格插画"]
+            }
+          }
+        ],
+        "reply": "喏，可爱的萌系图挑出几张摆下面了，夸我的话晚点再说也行"
       }
     }
   ]

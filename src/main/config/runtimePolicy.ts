@@ -123,8 +123,8 @@ export const PROFILE_CATEGORY_PREVIEW_MAX = 8
 // 对话双轨采样预设：日常自由聊天用稳态高人味采样（低惩罚避免排斥示范口语），仅结构化强制工具/纠偏步切克制收敛
 export const CHAT_SAMPLING = {
   conversational: {
-    temperature: 0.72,
-    topP: 0.9,
+    temperature: 0.82,
+    topP: 0.92,
     presencePenalty: 0.05,
     frequencyPenalty: 0.05
   },

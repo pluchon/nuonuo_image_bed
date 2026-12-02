@@ -62,7 +62,7 @@ interface CaseScore {
   cachedTokens: number
 }
 
-const EXPECTED_CASE_COUNT = 32
+const EXPECTED_CASE_COUNT = 34
 const MODEL_NAME = 'deepseek-v4.1-flash-1017'
 const BAILIAN_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
 
