@@ -21,6 +21,7 @@ const cancelBatch = vi.fn(async (_id: string, _options: unknown) => ({ status: '
 const listedBatches: Array<{ id: string; input_file_id: string; created_at: number }> = []
 let canRun = true
 let testImageUrl = ''
+let statePushes = 0
 const reclassified = new Set([4, 140])
 let openGate: () => void = () => undefined
 let gate = new Promise<void>((r) => (openGate = r))
@@ -98,7 +99,9 @@ describe('一次排进很多图', () => {
       thumbsDir: join(dir, 'thumbs'),
       tempDir: join(dir, 'tmp'),
       canRun: () => canRun,
-      onState: () => undefined,
+      onState: () => {
+        statePushes++
+      },
       onSuggested: () => undefined,
       moreLater: () => false
     })
@@ -207,8 +210,15 @@ describe('一次排进很多图', () => {
       expect(failures.rows[0].n).toBe(uploaded[1].length)
     })
     expect((await look.getLookState()).rows.some((row) => row.error === '正在重试查询')).toBe(true)
-    // batch-2 完成后释放 1 个在途槽位，剩余 QUEUED 自动滚动补交为 uploaded[2]
-    await vi.waitFor(() => expect(uploaded.length).toBe(3), { timeout: 20_000 })
+    // batch-2 完成后释放 1 个在途槽位，剩余 QUEUED 自动滚动补交为 uploaded[2]，并等待 remote_id 落库
+    await vi.waitFor(
+      async () => {
+        expect(uploaded.length).toBe(3)
+        const attached = await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM ai_job WHERE remote_id = 'batch-3'`)
+        expect(attached.rows[0].n).toBe(uploaded[2].length)
+      },
+      { timeout: 20_000 }
+    )
     retrieveBatch.mockImplementation(async (id: string) => {
       if (id === 'batch-1') return { id, status: 'completed', output_file_id: 'output-1', error_file_id: 'errors-1' }
       return { id, status: 'completed', output_file_id: null }
@@ -320,6 +330,31 @@ describe('一次排进很多图', () => {
       ])
     })
     expect(createBatch).toHaveBeenCalledTimes(submitted)
+  })
+
+  it('已挂起 30s 轮询时，onLookKeyChanged 与 initLook 的更短延迟调度能准时覆盖触发', async () => {
+    retrieveBatch.mockClear()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(retrieveBatch).not.toHaveBeenCalled()
+
+    await look.onLookKeyChanged()
+    const afterKeyChangePush = statePushes
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.waitFor(() => {
+      expect(retrieveBatch).toHaveBeenCalledWith('recovered-batch', expect.any(Object))
+      expect(statePushes).toBeGreaterThan(afterKeyChangePush)
+    })
+
+    retrieveBatch.mockClear()
+    await look.initLook()
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(retrieveBatch).not.toHaveBeenCalled()
+    const beforeInitPoll = statePushes
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.waitFor(() => {
+      expect(retrieveBatch).toHaveBeenCalledWith('recovered-batch', expect.any(Object))
+      expect(statePushes).toBeGreaterThan(beforeInitPoll)
+    })
   })
 
   it('退出撤销云端批次并停止本地提交，保留恢复所需的任务记录', async () => {

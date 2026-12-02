@@ -194,7 +194,9 @@ function parseCancellingStore(raw: unknown): CancellingBatchesStore {
  */
 export function createLookBatchManager(ctx: LookBatchContext): LookBatchManager {
   let pollTimer: ReturnType<typeof setTimeout> | null = null
+  let pollDueAt = Number.POSITIVE_INFINITY
   let polling = false
+  let pollAgain = false
   let batchRegistration: Promise<void> | null = null
   const retryingBatches = new Set<string>()
   const packingIds = new Set<number>()
@@ -213,17 +215,28 @@ export function createLookBatchManager(ctx: LookBatchContext): LookBatchManager 
       clearTimeout(pollTimer)
       pollTimer = null
     }
+    pollDueAt = Number.POSITIVE_INFINITY
   }
 
-  // 过一会儿查一次批量任务
+  // 过一会儿查一次批量任务；已有更晚的定时器时允许更早延迟覆盖重排
   function schedulePoll(ms: number): void {
-    if (pollTimer || ctx.isStopping() || ctx.isSuspended()) {
+    if (ctx.isStopping() || ctx.isSuspended()) {
       return
     }
+    const delayMs = Math.max(0, ms)
+    const dueAt = Date.now() + delayMs
+    if (pollTimer && dueAt >= pollDueAt) {
+      return
+    }
+    if (pollTimer) {
+      clearTimeout(pollTimer)
+    }
+    pollDueAt = dueAt
     pollTimer = setTimeout(() => {
       pollTimer = null
+      pollDueAt = Number.POSITIVE_INFINITY
       void pollBatches().catch((err: unknown) => log.error('查询批量推理失败', err))
-    }, ms)
+    }, delayMs)
   }
 
   async function readCancellingStore(): Promise<CancellingBatchesStore> {
@@ -776,67 +789,73 @@ export function createLookBatchManager(ctx: LookBatchContext): LookBatchManager 
       return
     }
     if (polling) {
-      schedulePoll(PIPELINE_POLICY.batchPollMs)
+      pollAgain = true
       return
     }
     polling = true
     let waiting = true
     let retry = false
     try {
-      const cancelPending = await processPendingCancellations().catch((err: unknown) => {
-        if (!ctx.isStopping()) {
-          log.warn('轮询撤销云端看图批次失败，将重试', err)
-        }
-        return true
-      })
-      retry ||= cancelPending
-      if (ctx.isStopping()) return
+      do {
+        pollAgain = false
+        waiting = true
+        retry = false
+        const cancelPending = await processPendingCancellations().catch((err: unknown) => {
+          if (!ctx.isStopping()) {
+            log.warn('轮询撤销云端看图批次失败，将重试', err)
+          }
+          return true
+        })
+        retry ||= cancelPending
+        if (ctx.isStopping()) return
 
-      const generation = ctx.getCancelGeneration()
-      const open = (await findOpenLookJobs()).filter((job) => job.status === 'RUNNING')
-      const pending = groupLookJobs(open, lookBatchFileId)
-      waiting = false
-      if (pending.size > 0) {
-        try {
-          waiting = await reconcileLookBatches(pending)
-        } catch (err) {
-          if (ctx.isStopping()) return
-          retry = true
-          pending.forEach((_jobs, fileId) => retryingBatches.add(fileId))
-          log.warn('核对已提交看图批次失败，将重试', err)
+        const generation = ctx.getCancelGeneration()
+        const open = (await findOpenLookJobs()).filter((job) => job.status === 'RUNNING')
+        const pending = groupLookJobs(open, lookBatchFileId)
+        waiting = false
+        if (pending.size > 0) {
+          try {
+            waiting = await reconcileLookBatches(pending)
+          } catch (err) {
+            if (ctx.isStopping()) return
+            retry = true
+            pending.forEach((_jobs, fileId) => retryingBatches.add(fileId))
+            log.warn('核对已提交看图批次失败，将重试', err)
+          }
         }
-      }
-      if (ctx.isStopping()) return
-      const batches = groupLookJobs(pending.size ? (await findOpenLookJobs()).filter((job) => job.status === 'RUNNING') : open, (job) => job.remoteId)
-      const groups = [...batches]
-      for (let offset = 0; offset < groups.length && !ctx.isStopping(); offset += 4) {
-        await Promise.all(
-          groups.slice(offset, offset + 4).map(async ([id, jobs]) => {
-            try {
-              const pendingBatch = await pollBatch(id, jobs, generation)
-              waiting ||= pendingBatch
-              retryingBatches.delete(id)
-            } catch (err) {
-              if (ctx.isStopping()) return
-              log.warn('查询看图批量结果失败，将继续查询', err)
-              retryingBatches.add(id)
-              retry = true
-            }
-          })
-        )
-        await ctx.pushState()
-      }
-      if (groups.length === 0 && pending.size > 0) {
-        await ctx.pushState()
-      }
-      if (groups.length > 0 || pending.size > 0) ctx.scheduleLook()
+        if (ctx.isStopping()) return
+        const batches = groupLookJobs(pending.size ? (await findOpenLookJobs()).filter((job) => job.status === 'RUNNING') : open, (job) => job.remoteId)
+        const groups = [...batches]
+        for (let offset = 0; offset < groups.length && !ctx.isStopping(); offset += 4) {
+          await Promise.all(
+            groups.slice(offset, offset + 4).map(async ([id, jobs]) => {
+              try {
+                const pendingBatch = await pollBatch(id, jobs, generation)
+                waiting ||= pendingBatch
+                retryingBatches.delete(id)
+              } catch (err) {
+                if (ctx.isStopping()) return
+                log.warn('查询看图批量结果失败，将继续查询', err)
+                retryingBatches.add(id)
+                retry = true
+              }
+            })
+          )
+          await ctx.pushState()
+        }
+        if (groups.length === 0 && pending.size > 0) {
+          await ctx.pushState()
+        }
+        if (groups.length > 0 || pending.size > 0) ctx.scheduleLook()
+      } while (pollAgain && !ctx.isStopping() && !ctx.isSuspended() && ctx.isCloudReady())
     } catch (err) {
       if (ctx.isStopping()) return
       retry = true
       throw err
     } finally {
       polling = false
-      if (retry || waiting) {
+      pollAgain = false
+      if ((retry || waiting) && !ctx.isStopping() && !ctx.isSuspended() && ctx.isCloudReady()) {
         schedulePoll(retry ? PIPELINE_POLICY.batchRetryMs : PIPELINE_POLICY.batchPollMs)
       }
     }
