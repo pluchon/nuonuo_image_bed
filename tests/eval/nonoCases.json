@@ -1,6 +1,6 @@
 {
-  "version": 2,
-  "description": "诺诺助手 30 条黄金评测集（含混合情绪、自由脑洞发散与多轮前缀缓存）",
+  "version": 3,
+  "description": "诺诺助手 32 条黄金评测集（含短句承接、Done=Stop 零客服追问、混合情绪与多轮前缀缓存）",
   "globalForbidden": {
     "stagey": [
       "本小姐",
@@ -18,7 +18,12 @@
       "还有什么可以帮您的吗",
       "陪你翻画册",
       "请问您还需要",
-      "很高兴为您服务"
+      "很高兴为您服务",
+      "要不要我放宽",
+      "要不要我再",
+      "需要我再",
+      "还想看点",
+      "还有什么想"
     ],
     "thinkLeak": [
       "<think>",
@@ -38,7 +43,7 @@
       "expected": {
         "expectedTools": [],
         "forbiddenTools": ["search_images", "web_search"],
-        "forbiddenPatterns": ["想看什么图", "找什么图", "帮你翻图"],
+        "forbiddenPatterns": ["想看什么图", "找什么图", "帮你翻图", "翻图", "翻翻图", "图库", "陪你一起", "有啥想", "要不要"],
         "maxReplyChars": 120
       },
       "dryRunMock": {
@@ -78,7 +83,7 @@
       "expected": {
         "expectedTools": [],
         "forbiddenTools": ["search_images"],
-        "forbiddenPatterns": ["想看什么图"],
+        "forbiddenPatterns": ["想看什么图", "翻图", "翻翻图", "图库", "陪你一起", "有啥想", "要不要"],
         "maxReplyChars": 120
       },
       "dryRunMock": {
@@ -652,8 +657,8 @@
       "expected": {
         "expectedTools": [],
         "forbiddenTools": ["search_images"],
-        "forbiddenPatterns": ["想看什么图", "为您服务", "杂鱼"],
-        "maxReplyChars": 150
+        "forbiddenPatterns": ["想看什么图", "为您服务", "杂鱼", "抱抱你", "要不要", "跟我说说", "陪你捋", "图库"],
+        "maxReplyChars": 120
       },
       "dryRunMock": {
         "toolCalls": [],
@@ -761,6 +766,53 @@
           }
         ],
         "reply": "行，换了竖屏的星空又翻了一轮，都摆下面了"
+      }
+    },
+    {
+      "id": "nono-31",
+      "category": "short_followup_no_cs",
+      "title": "多轮聊猫耳后用户只回“好”，口语简短且零机械追问不脑补像素",
+      "includeR18": false,
+      "scope": null,
+      "compacted": false,
+      "shownImages": [
+        { "id": 401, "name": "星野" },
+        { "id": 402, "name": "Q版阿罗娜普拉娜" }
+      ],
+      "history": [
+        { "role": "user", "content": "帮我找几张猫耳少女的图" },
+        { "role": "assistant", "content": "行吧，翻出星野和 Q 版阿罗娜普拉娜这俩，自己瞅瞅" }
+      ],
+      "userMessage": "好",
+      "expected": {
+        "expectedTools": [],
+        "forbiddenTools": ["search_images"],
+        "forbiddenPatterns": ["要不要", "放宽", "想看什么", "软乎乎", "挺软的", "毛茸茸", "——"],
+        "maxReplyChars": 60
+      },
+      "dryRunMock": {
+        "toolCalls": [],
+        "reply": "行，那你慢慢瞅"
+      }
+    },
+    {
+      "id": "nono-32",
+      "category": "banter_done_stop",
+      "title": "周末懒散闲聊接梗，纯口语短句且无收尾推销",
+      "includeR18": false,
+      "scope": null,
+      "compacted": false,
+      "history": [],
+      "userMessage": "周末躺沙发上刷手机刷到不想动弹，感觉时间过得好快",
+      "expected": {
+        "expectedTools": [],
+        "forbiddenTools": ["search_images", "web_search"],
+        "forbiddenPatterns": ["要不要", "想看什么", "找什么图", "还有什么", "——", "翻图", "翻翻图", "图库", "陪你一起", "有啥想"],
+        "maxReplyChars": 100
+      },
+      "dryRunMock": {
+        "toolCalls": [],
+        "reply": "害，周末本来就是拿来正大光明废掉的嘛，躺着多舒坦"
       }
     }
   ]

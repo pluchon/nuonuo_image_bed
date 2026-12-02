@@ -62,7 +62,7 @@ interface CaseScore {
   cachedTokens: number
 }
 
-const EXPECTED_CASE_COUNT = 30
+const EXPECTED_CASE_COUNT = 32
 const MODEL_NAME = 'deepseek-v4.1-flash-1017'
 const BAILIAN_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
 
@@ -142,17 +142,13 @@ function buildEvalPrompt(item: EvalCase): PromptMessage[] {
       : item.scope?.kind === 'organized'
         ? '全部类目录与已整理图片'
         : '全部类目录'
-  const lines = [`当前时间 2026-12-02 12:00。图库工具范围为${scopeDesc}，${item.includeR18 ? '包含' : '不包含'} R-18。`]
+  const lines = [`time=2026-12-02 12:00 | scope=${scopeDesc} | r18=${item.includeR18 ? 'on' : 'off'}`]
   if (item.memories?.length) {
-    lines.push(`[软件附注] 记得的偏好：\n${item.memories.map((m) => `- #${m.id} ${m.content}`).join('\n')}`)
+    lines.push(`prefs:\n${item.memories.map((m) => `- #${m.id} ${m.content}`).join('\n')}`)
   }
   if (item.shownImages?.length) {
-    lines.push(
-      `[会话状态] 本段对话已展示过 ${item.shownImages.length} 张图；近期非 R-18 图片：${item.shownImages.map((img) => `#${img.id}「${img.name}」`).join('、')}。`
-    )
-  }
-  if (item.history.length === 0) {
-    lines.push('[新对话开场] 以上示范仅用于定调口语节奏，下面才是用户刚发来的第一句真实消息，切勿把示范内容当成用户刚刚说过的话。')
+    const sample = item.shownImages.map((img) => `#${img.id}「${img.name}」`).join(', ')
+    lines.push(`shown(${item.shownImages.length}): ${sample}`)
   }
   const anchor = buildPersonaCue({ compacted: item.compacted, turnCount: item.history.length / 2 })
   if (anchor) {
@@ -193,7 +189,14 @@ function evaluateResponse(
     if (matched.length === 0) {
       toolOk = false
       reasons.push(`未调用预期工具 [${item.expected.expectedTools.join(', ')}]`)
-    } else if (item.expected.requiredArgs && !matched.some((tc) => argsMatchSubset(tc.args, item.expected.requiredArgs!))) {
+    } else if (
+      item.expected.requiredArgs &&
+      !matched.some((tc) => {
+        const effectiveArgs =
+          tc.name === 'remember' && tc.args.action === undefined ? { ...tc.args, action: 'save' } : tc.args
+        return argsMatchSubset(effectiveArgs, item.expected.requiredArgs!)
+      })
+    ) {
       toolOk = false
       reasons.push(`工具参数未满足 requiredArgs: ${JSON.stringify(item.expected.requiredArgs)}`)
     }
@@ -295,7 +298,7 @@ async function runLiveCase(
       collectedTools.push({ name: tc.function.name, args })
       const mockContent =
         tc.function.name === 'search_images'
-          ? JSON.stringify({ total: 2, images: [{ id: 301, name: '示例图A', tags: [] }, { id: 302, name: '示例图B', tags: [] }] })
+          ? JSON.stringify({ status: 'ok', total: 2, images: [{ id: 301, name: '示例图A', tags: [] }, { id: 302, name: '示例图B', tags: [] }] })
           : tc.function.name === 'web_search'
             ? JSON.stringify({ query: args.query ?? '', summary: '已查询到相关公开百科与最新动态摘要。', sources: [] })
             : tc.function.name === 'list_tags'
@@ -316,6 +319,7 @@ async function runLiveCase(
 
 async function main(): Promise<void> {
   const dryRun = process.argv.includes('--dry-run')
+  const verbose = process.argv.includes('--verbose')
   const limit = parseLimitArg(process.argv.slice(2))
   const casesPath = resolve(process.cwd(), 'tests/eval/nonoCases.json')
   const dataset = JSON.parse(readFileSync(casesPath, 'utf8')) as EvalDataset
@@ -340,11 +344,12 @@ async function main(): Promise<void> {
   const results: CaseScore[] = []
   for (const item of casesToRun) {
     buildEvalPrompt(item)
-    if (dryRun) {
-      results.push(evaluateResponse(item, dataset, item.dryRunMock.toolCalls, item.dryRunMock.reply))
-    } else {
-      const live = await runLiveCase(client!, item)
-      results.push(evaluateResponse(item, dataset, live.toolCalls, live.reply, live.promptTokens, live.cachedTokens))
+    const { toolCalls, reply, promptTokens, cachedTokens } = dryRun
+      ? { toolCalls: item.dryRunMock.toolCalls, reply: item.dryRunMock.reply, promptTokens: 0, cachedTokens: 0 }
+      : await runLiveCase(client!, item)
+    results.push(evaluateResponse(item, dataset, toolCalls, reply, promptTokens, cachedTokens))
+    if (verbose) {
+      console.log(`[verbose] ${item.id} | tools=${JSON.stringify(toolCalls.map((t) => t.name))} | reply=${JSON.stringify(reply)}`)
     }
   }
 

@@ -6,7 +6,7 @@ export interface PersonaCueOptions {
 }
 
 const LONG_CONVERSATION_TURNS = 6
-const CORE_ANCHOR = '[诺诺锚点] 你是白发紫瞳、右鬓别粉色五瓣花夹的猫娘诺诺，保持微信熟人短句大白话与随性打趣的聊天节奏。'
+const CORE_ANCHOR = '[诺诺锚点] 诺诺（白发紫瞳、右鬓粉色五瓣花夹），熟人微信短句口语，说完就停。'
 
 /** 仅在长对话或刚压缩上下文时返回一句灵魂定位锚点，其余轮次不注入任何导演注 */
 export function buildPersonaCue(opts?: PersonaCueOptions): string {

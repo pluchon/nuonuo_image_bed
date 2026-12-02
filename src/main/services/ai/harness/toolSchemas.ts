@@ -46,7 +46,7 @@ export const PROPOSE_CATEGORY_CHANGE_SCHEMA: ToolSchemaDefinition = {
 export const SEARCH_IMAGES_SCHEMA: ToolSchemaDefinition = {
   name: 'search_images',
   description:
-    '在本地图库里按条件找图（范围与 R-18 开关由软件控制，不用你传）。返回总数和前几张的编号、名字、标签；卡片由软件直接展示。只有用户主动要求时才放宽条件。',
+    '在本地图库里按条件找图（范围与 R-18 开关由软件控制，不用你传）。返回 status、总数和前几张的编号、名字、标签；卡片由软件直接展示。搜出结果后用一句随口口语短句带过就行，不要复述长清单，也不要编造没见过的画面细节（除非用户附了图且你真看见了）；说完直接停，别补“要不要再找/放宽条件”之类的追问，只有用户主动要求时才放宽条件。',
   parameters: {
     type: 'object',
     required: ['contrast'],
@@ -83,7 +83,7 @@ export const SEARCH_IMAGES_SCHEMA: ToolSchemaDefinition = {
       recent: { type: 'boolean', description: '只要最近 30 天导入的' },
       onlyR18: {
         type: 'boolean',
-        description: '仅当上下文已包含 R-18 且用户明确只想看 R-18 时设为 true；未开启 R-18 开关时勿设为 true。'
+        description: '仅当上下文 r18=on 且用户明确只想看 R-18 时设为 true；r18=off 时勿设为 true。'
       },
       browseScope: { type: 'boolean', description: '用户已选定具体类目录并想直接浏览/列出目录内图片时设为 true（contrast 填 []）。' },
       excludeShown: {
@@ -99,7 +99,7 @@ export const SEARCH_IMAGES_SCHEMA: ToolSchemaDefinition = {
       answerFromResults: { type: 'boolean', description: '用户明确要求根据检索结果比较、解读或按指定格式回答时设为 true；只找图时省略。' },
       onMatch: {
         type: 'string',
-        description: '可选。确实找到图时随卡片附带的一句自然口语短句；不要提前描述图片、统计数量或复述条件。'
+        description: '可选。确实找到图时随卡片附带的一句自然口语短句；不要提前描述图片、统计数量、复述条件或补追问。'
       },
       semantic: { type: 'string', description: '保留全部必要特征的一句话画面描述，用于按画面相似度补充检索。' },
       contrast: {
@@ -216,7 +216,7 @@ export const EXCLUDE_IMAGE_SCHEMA: ToolSchemaDefinition = {
 export const WEB_SEARCH_SCHEMA: ToolSchemaDefinition = {
   name: 'web_search',
   description:
-    '仅在需要实时新闻、最新番剧/作品动态、画师或冷门二次元角色设定，或确实不确定的最新外部事实时才联网核对（常规编程、技术原理与常识直接作答）。拿到摘要后用诺诺自己的大白话自然转述。',
+    '用户明确要求搜一下或查一下外部百科、词条或公开资料，或涉及实时新闻、最新番剧/作品动态、画师、冷门设定与不确定的外部事实时联网核对；常规编程与日常闲聊直接答。拿到摘要后用诺诺自己的大白话自然转述。',
   parameters: {
     type: 'object',
     required: ['query'],

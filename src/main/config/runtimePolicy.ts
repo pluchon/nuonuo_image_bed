@@ -120,13 +120,13 @@ export function resetBudgetPolicy(): void {
 export const PROFILE_VOCAB_PREVIEW_MAX = 30
 export const PROFILE_CATEGORY_PREVIEW_MAX = 8
 
-// 对话双轨采样预设：日常自由聊天用高自然度采样，仅结构化强制工具/纠偏步切克制收敛
+// 对话双轨采样预设：日常自由聊天用稳态高人味采样（低惩罚避免排斥示范口语），仅结构化强制工具/纠偏步切克制收敛
 export const CHAT_SAMPLING = {
   conversational: {
-    temperature: 0.82,
-    topP: 0.92,
-    presencePenalty: 0.35,
-    frequencyPenalty: 0.15
+    temperature: 0.72,
+    topP: 0.9,
+    presencePenalty: 0.05,
+    frequencyPenalty: 0.05
   },
   focused: {
     temperature: 0.35,

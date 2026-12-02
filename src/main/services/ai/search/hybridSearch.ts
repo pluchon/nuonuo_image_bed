@@ -70,26 +70,26 @@ export async function emptyScopeText(
   includeOrganized = false
 ): Promise<string> {
   if (!includeR18 && (await hasSearchableImage(dirs, true, includeOrganized))) {
-    return '啊？这片范围里只藏着标 R-18 的图，真想看你自己把下面的 R-18 开关打开嘛，杂鱼。'
+    return '啊这，这边只藏着标了 R-18 的图，真想看你自己把下面的 R-18 开关打开呗。'
   }
   if (await hasAnyImageInScope(dirs, includeR18, includeOrganized)) {
     if (includeOrganized) {
-      return '唔…翻了一圈发现图库里的图还没确认标签或还在待复核，没法直接搜呀，先去把标签确认了再来找我。'
+      return '啧，翻了一圈发现图库里的图都还没确认标签，搜不动啊，先去确认完再来。'
     }
     return dirs?.length
-      ? '唔…翻了一圈发现这个目录里的图还没确认标签或还在待复核，没法直接搜呀，确认好了再来。'
-      : '诺诺把类目录翻了一遍，里面的图还没确认标签或还在待复核，暂时搜不了，确认好标签再来找我吧。'
+      ? '啧，这目录里的图都还没确认标签或还在待复核，没法直接搜，确认好了再来呗。'
+      : '诺诺把类目录翻了一遍，里面的图还没确认标签或还在待复核，暂时搜不了，确认好再找我呗。'
   }
   if (includeOrganized) {
-    return '啊这……图库翻到底了，连一张确认过标签的图都没有嘛！快去确认标签或者把图放进类目录，我才找得到呀。'
+    return '啊这，图库翻到底了，连一张已确认标签的图都没有嘛。先确认标签或者把图放进类目录再说呗。'
   }
   if (!dirs) {
     const outsideCount = await countConfirmedOutsideCategory(includeR18)
     if (outsideCount > 0) {
-      return `诺诺把类目录翻了一遍，目前类目录里还是空的嘛；不过有 ${outsideCount} 张已经确认好标签的图还留在源目录里，杂鱼自己挪进类目录我才方便找呀。`
+      return `诺诺把类目录翻了一遍，类目录里还是空的嘛；不过有 ${outsideCount} 张已经确认好标签的图还留在源目录里，你自己放进类目录我才好翻啊。`
     }
   }
-  return '诺诺把类目录翻了一遍，这边还没有归档并确认过标签的图嘛，臭杂鱼先把核对过的图放进类目录再说。'
+  return '诺诺把类目录翻了一遍，这边还没有已确认标签的图呢，先把核对过的图放进类目录再说呗。'
 }
 
 export function ordinaryCardCaption(value: unknown, outcome: SearchOutcome): string | undefined {
