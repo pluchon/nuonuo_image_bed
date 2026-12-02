@@ -93,7 +93,16 @@ export const useGalleryStore = defineStore('gallery', {
       const set = this.selectedSet
       return (id: number): boolean => set.has(id)
     },
-    primaryItem: (s): GalleryItemVO | undefined => s.items.find((i) => i.imageId === s.primary),
+    byIdMap: (s): ReadonlyMap<number, GalleryItemVO> => {
+      const map = new Map<number, GalleryItemVO>()
+      for (const item of s.items) {
+        map.set(item.imageId, item)
+      }
+      return map
+    },
+    primaryItem(): GalleryItemVO | undefined {
+      return this.primary === null ? undefined : this.byIdMap.get(this.primary)
+    },
     rowHeight: (s): number => ROW_HEIGHTS[s.zoom]
   },
   actions: {
@@ -154,7 +163,10 @@ export const useGalleryStore = defineStore('gallery', {
           this.lastQuery = key
           this.queryKey += 1
         }
-        const ids = new Set(items.map((i) => i.imageId))
+        const ids = new Set<number>()
+        for (const item of items) {
+          ids.add(item.imageId)
+        }
         const kept = this.selected.filter((id) => ids.has(id))
         if (kept.length > 0) {
           this.selected = kept
@@ -226,7 +238,7 @@ export const useGalleryStore = defineStore('gallery', {
     },
     // Ctrl 点击（或点勾选圈）：加选或取消这一张；剩一张时回到单选
     toggle(id: number): void {
-      if (this.selected.includes(id)) {
+      if (this.selectedSet.has(id)) {
         const rest = this.selected.filter((x) => x !== id)
         if (rest.length === 0) {
           return
@@ -248,14 +260,25 @@ export const useGalleryStore = defineStore('gallery', {
     },
     // Shift 点击：从起点到这一张按当前顺序连选
     selectRange(id: number): void {
-      const order = this.items.map((i) => i.imageId)
-      const from = order.indexOf(this.anchor ?? id)
-      const to = order.indexOf(id)
+      const anchorId = this.anchor ?? id
+      let from = -1
+      let to = -1
+      for (let i = 0; i < this.items.length; i++) {
+        const imageId = this.items[i].imageId
+        if (imageId === anchorId) from = i
+        if (imageId === id) to = i
+        if (from >= 0 && to >= 0) break
+      }
       if (from < 0 || to < 0) {
         this.selectOne(id)
         return
       }
-      const range = order.slice(Math.min(from, to), Math.max(from, to) + 1)
+      const lo = Math.min(from, to)
+      const hi = Math.max(from, to)
+      const range: number[] = []
+      for (let i = lo; i <= hi; i++) {
+        range.push(this.items[i].imageId)
+      }
       this.setMany(from <= to ? range : range.reverse(), id)
     },
     // 选中一批（Ctrl + A、选择本月）；超过上限时只取前 200 张并提示
@@ -273,20 +296,33 @@ export const useGalleryStore = defineStore('gallery', {
     },
     // 选择本月 / 取消选择本月
     toggleGroup(ids: number[]): void {
-      const allOn = ids.every((id) => this.selected.includes(id))
+      const selectedSet = this.selectedSet
+      const allOn = ids.length > 0 && selectedSet.size >= ids.length && ids.every((id) => selectedSet.has(id))
       if (allOn) {
-        const rest = this.selected.filter((id) => !ids.includes(id))
+        const idSet = new Set(ids)
+        const rest = this.selected.filter((id) => !idSet.has(id))
         if (rest.length === 0) {
           this.selectOne(ids[0])
         } else {
+          const restSet = new Set(rest)
           this.selected = rest
-          this.primary = rest.includes(this.primary ?? -1) ? this.primary : rest[0]
+          this.primary = this.primary !== null && restSet.has(this.primary) ? this.primary : rest[0]
           void this.loadDetail()
         }
         return
       }
-      const base = this.multi ? this.selected : []
-      this.setMany([...new Set([...base, ...ids])], ids[0])
+      const seen = new Set<number>(this.multi ? this.selected : [])
+      const merged: number[] = [...seen]
+      for (const id of ids) {
+        if (!seen.has(id)) {
+          seen.add(id)
+          merged.push(id)
+          if (merged.length > MAX_SELECTION) {
+            break
+          }
+        }
+      }
+      this.setMany(merged, ids[0])
     },
     // Esc：回到单选
     collapse(): void {
@@ -298,29 +334,66 @@ export const useGalleryStore = defineStore('gallery', {
     async afterEdit(): Promise<void> {
       await Promise.all([this.load(), useLibraryStore().load(), useTagsStore().load()])
     },
-    // 本地移除若干张图，按与 load() 一致的规则更新选中并刷新详情
-    removeItemsLocally(ids: number[]): void {
-      if (ids.length === 0) {
+    // 本地移除若干张图，按与 load() 一致的规则更新选中并同步清理或刷新详情
+    removeImagesLocal(imageIds: number[]): void {
+      if (imageIds.length === 0) {
         return
       }
-      const removed = new Set(ids)
-      const oldIndex = this.primary === null ? -1 : this.items.findIndex((i) => i.imageId === this.primary)
+      const prevMap = this.byIdMap
+      const removed = new Set<number>()
+      for (const id of imageIds) {
+        if (prevMap.has(id)) {
+          removed.add(id)
+        }
+      }
+      if (removed.size === 0) {
+        return
+      }
+      const primaryItem = this.primary === null ? undefined : prevMap.get(this.primary)
+      const oldIndex = primaryItem ? this.items.indexOf(primaryItem) : -1
       const nextItems = this.items.filter((i) => !removed.has(i.imageId))
       this.items = nextItems
-      const remaining = new Set(nextItems.map((i) => i.imageId))
-      const kept = this.selected.filter((id) => remaining.has(id))
+      const kept = this.selected.filter((id) => !removed.has(id) && prevMap.has(id))
       if (kept.length > 0) {
+        const keptSet = new Set(kept)
         this.selected = kept
-        if (this.primary === null || !remaining.has(this.primary)) {
+        if (this.primary === null || !keptSet.has(this.primary)) {
           this.primary = kept[0]
         }
-        if (this.anchor !== null && !remaining.has(this.anchor)) {
+        if (this.anchor !== null && !keptSet.has(this.anchor)) {
           this.anchor = this.primary
+        }
+        if (this.detail && (removed.has(this.detail.imageId) || this.detail.imageId !== this.primary)) {
+          this.detail = null
         }
         void this.loadDetail()
       } else {
+        if (this.detail && removed.has(this.detail.imageId)) {
+          this.detail = null
+        }
         const at = oldIndex >= 0 ? Math.min(oldIndex, nextItems.length - 1) : 0
         this.selectOne(nextItems[at]?.imageId ?? null)
+      }
+    },
+    // 本地移除若干张图（兼容既有调用名）
+    removeItemsLocally(ids: number[]): void {
+      this.removeImagesLocal(ids)
+    },
+    // O(1) 定位单张图并替换 shallowRef 数组引用触发最小响应式刷新，同步更新 detail
+    patchItem(imageId: number, patch: Partial<GalleryItemVO>): void {
+      const current = this.byIdMap.get(imageId)
+      if (!current) {
+        return
+      }
+      const idx = this.items.indexOf(current)
+      if (idx < 0) {
+        return
+      }
+      const nextItems = this.items.slice()
+      nextItems[idx] = { ...current, ...patch }
+      this.items = nextItems
+      if (this.detail?.imageId === imageId) {
+        this.detail = { ...this.detail, ...patch }
       }
     },
     // 本地浅拷贝更新指定图片的字段，保持 items 整体引用替换以触发 shallowRef 响应
@@ -328,17 +401,60 @@ export const useGalleryStore = defineStore('gallery', {
       if (ids.length === 0) {
         return
       }
+      if (ids.length === 1) {
+        const id = ids[0]
+        const current = this.byIdMap.get(id)
+        if (!current) {
+          return
+        }
+        const idx = this.items.indexOf(current)
+        if (idx < 0) {
+          return
+        }
+        const patched = patcher(current)
+        if (patched === current) {
+          return
+        }
+        const nextItems = this.items.slice()
+        nextItems[idx] = patched
+        this.items = nextItems
+        if (this.detail?.imageId === id) {
+          this.detail = { ...this.detail, ...patched }
+        }
+        return
+      }
       const targetIds = new Set(ids)
+      let hasAny = false
+      for (const id of targetIds) {
+        if (this.byIdMap.has(id)) {
+          hasAny = true
+          break
+        }
+      }
+      if (!hasAny) {
+        return
+      }
       let changed = false
-      const nextItems = this.items.map((item) => {
+      let patchedDetail: GalleryItemVO | undefined
+      const detailId = this.detail?.imageId ?? null
+      const nextItems = this.items.slice()
+      for (let i = 0; i < nextItems.length; i++) {
+        const item = nextItems[i]
         if (!targetIds.has(item.imageId)) {
-          return item
+          continue
         }
         changed = true
-        return patcher(item)
-      })
+        const next = patcher(item)
+        nextItems[i] = next
+        if (detailId !== null && next.imageId === detailId) {
+          patchedDetail = next
+        }
+      }
       if (changed) {
         this.items = nextItems
+        if (patchedDetail !== undefined && this.detail) {
+          this.detail = { ...this.detail, ...patchedDetail }
+        }
       }
     },
     // 当前要改的图：多选时是全部选中的，否则是正在看的那张
@@ -357,13 +473,12 @@ export const useGalleryStore = defineStore('gallery', {
         if (this.q.trim() !== '' || (!this.nameOnly && this.sort === 'name')) {
           await this.load()
         } else if (saved !== null) {
-          this.patchItemsLocally([id], (item) => ({ ...item, name: saved }))
+          this.patchItem(id, { name: saved })
           await this.loadDetail()
         } else {
           await this.loadDetail()
           if (this.detail?.imageId === id) {
-            const fallbackName = this.detail.name
-            this.patchItemsLocally([id], (item) => ({ ...item, name: fallbackName }))
+            this.patchItem(id, { name: this.detail.name })
           }
         }
         return true
@@ -384,10 +499,14 @@ export const useGalleryStore = defineStore('gallery', {
         if (view === 'ai' || ((view === 'r18' || this.onlyR18) && value)) {
           await Promise.all([this.load(), useLibraryStore().load()])
         } else if ((view === 'r18' || this.onlyR18) && !value) {
-          this.removeItemsLocally(ids)
+          this.removeImagesLocal(ids)
           await useLibraryStore().load()
         } else {
-          this.patchItemsLocally(ids, (item) => ({ ...item, isR18: value }))
+          if (ids.length === 1) {
+            this.patchItem(ids[0], { isR18: value })
+          } else {
+            this.patchItemsLocally(ids, (item) => ({ ...item, isR18: value }))
+          }
           await Promise.all([this.loadDetail(), useLibraryStore().load()])
         }
       } catch (err) {
@@ -407,12 +526,16 @@ export const useGalleryStore = defineStore('gallery', {
         }
         const view = useViewStore().view
         if (view === 'untagged') {
-          this.removeItemsLocally(ids)
+          this.removeImagesLocal(ids)
           await Promise.all([useLibraryStore().load(), useTagsStore().load()])
         } else if (view === 'ai' || this.q.trim() !== '' || this.tagIds.length > 0) {
           await this.afterEdit()
         } else {
-          this.patchItemsLocally(ids, (item) => ({ ...item, tagged: true }))
+          if (ids.length === 1) {
+            this.patchItem(ids[0], { tagged: true })
+          } else {
+            this.patchItemsLocally(ids, (item) => ({ ...item, tagged: true }))
+          }
           await Promise.all([this.loadDetail(), useLibraryStore().load(), useTagsStore().load()])
         }
         return true
@@ -430,13 +553,24 @@ export const useGalleryStore = defineStore('gallery', {
       try {
         await removeImageTag(ids, tagId)
         const view = useViewStore().view
-        if (view === 'all' || view === 'ai' || this.q.trim() !== '' || this.tagIds.length > 0) {
+        const hasTagSensitiveFilter = view === 'ai' || this.q.trim() !== '' || this.tagIds.length > 0
+        if (hasTagSensitiveFilter || (view === 'all' && ids.length > 1)) {
           await this.afterEdit()
+        } else if (view === 'all' && ids.length === 1) {
+          await Promise.all([this.loadDetail(), useLibraryStore().load(), useTagsStore().load()])
+          if (this.detail?.imageId === ids[0]) {
+            if (this.detail.tags.length === 0) {
+              this.removeImagesLocal([ids[0]])
+            } else {
+              this.patchItem(ids[0], { tagged: true })
+            }
+          } else {
+            await this.load()
+          }
         } else {
           await Promise.all([this.loadDetail(), useLibraryStore().load(), useTagsStore().load()])
           if (ids.length === 1 && this.detail?.imageId === ids[0]) {
-            const tagged = this.detail.tags.length > 0
-            this.patchItemsLocally([ids[0]], (item) => ({ ...item, tagged }))
+            this.patchItem(ids[0], { tagged: this.detail.tags.length > 0 })
           }
         }
       } catch (err) {

@@ -1,9 +1,10 @@
-import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import type { GalleryItemVO } from '@shared/api'
+import type { SortKey } from '@shared/settings'
 import { thumbUrl } from '@/api/gallery'
 import { startNativeDrag } from '@/api/files'
 import { hasInteractiveModal } from '@/components/dialogs/modal'
-import { useGalleryStore } from '@/stores/gallery'
+import { MAX_SELECTION, useGalleryStore } from '@/stores/gallery'
 import { useLookStore } from '@/stores/look'
 import { useToastStore } from '@/stores/toast'
 import { useSettingsStore } from '@/stores/settings'
@@ -21,6 +22,8 @@ import {
   ROW_INSET,
   TILE_CHROME,
   TILE_GAP,
+  type FluidGalleryRow,
+  type LayoutInput,
   type LayoutTile,
   type VirtualRowGeometry
 } from '@/utils/gridLayout'
@@ -36,10 +39,18 @@ export interface GridGroup {
   timeline: boolean
   label: string
   ids: number[]
-  allOn: boolean
   rows: VirtualRowGeometry[]
   canvasHeightPx: number
   // 只在“AI 建议”视图：目标类目录（null 是没有这类建议的那组）、目录还不存在
+  aiDir?: { name: string | null; isNew: boolean }
+}
+
+export interface GridPartition {
+  key: string
+  timeline: boolean
+  label: string
+  ids: number[]
+  items: LayoutInput[]
   aiDir?: { name: string | null; isNew: boolean }
 }
 
@@ -55,10 +66,219 @@ export interface FlatRow {
   height: number
 }
 
+export interface FlatLayoutLookup {
+  get: (id: number) => FlatRow | undefined
+}
+
+export interface FlatLayoutState {
+  flat: FlatRow[]
+  byTileId: FlatLayoutLookup
+  bounds: Array<{ start: number; end: number }>
+}
+
+export interface GridLayoutBindings {
+  items: () => GalleryItemVO[]
+  sort: () => SortKey
+  nameOnly: () => boolean
+  rowHeight: () => number
+  aiView: () => boolean
+  groupByMonth: () => boolean
+  galleryWidth: Ref<number>
+  gridContentWidth: Ref<number>
+  viewportHeight: Ref<number>
+  scrollTop: Ref<number>
+  canvasOffsets: Ref<number[]>
+}
+
 // 网格右侧给自绘滚动条留的窄边（和 ImageGrid.scss 的 padding-right / padding-bottom 一致）
 const GRID_PAD_RIGHT = 14
 const GRID_PAD_BOTTOM = 18
 const OVERSCAN_PX = 600
+
+export function areAllGroupIdsSelected(ids: readonly number[], selectedSet: ReadonlySet<number>, multi: boolean): boolean {
+  if (!multi || ids.length === 0 || selectedSet.size < ids.length) {
+    return false
+  }
+  return ids.every((id) => selectedSet.has(id))
+}
+
+function sameNumberArray(a: readonly number[], b: readonly number[]): boolean {
+  if (a.length !== b.length) {
+    return false
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameMonthOffsets(
+  a: ReadonlyArray<{ top: number; label: string }>,
+  b: ReadonlyArray<{ top: number; label: string }>
+): boolean {
+  if (a.length !== b.length) {
+    return false
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].top !== b[i].top || a[i].label !== b[i].label) {
+      return false
+    }
+  }
+  return true
+}
+
+// 构建网格响应式布局链：严格与 selected / primary 隔离，多选变化零重排。
+export function createImageGridLayout(deps: GridLayoutBindings) {
+  // 按导入月份或拍摄月份分组；按大小、名称排序时不分组
+  const partitions = computed<GridPartition[]>(() => {
+    const list = deps.items()
+    const sort = deps.nameOnly() ? 'new' : deps.sort()
+    // “AI 建议”视图：主进程已经按目标类目录排在一起，这里按目录分组（有这类建议时才分）
+    const aiView = deps.aiView()
+    const byDir = aiView && list.some((i) => i.aiDir)
+    const timeline = !aiView && deps.groupByMonth() && (sort === 'new' || sort === 'old' || sort === 'taken')
+    const keyOf = (i: GalleryItemVO): string => (sort === 'taken' ? monthKey(i.takenAt) : monthKey(i.importedAt))
+    const parts = byDir
+      ? groupConsecutive(list, (i) => (i.aiDir ? `dir:${i.aiDir.name}` : 'dir:'))
+      : timeline
+        ? groupConsecutive(list, keyOf)
+        : [{ key: 'all', items: list }]
+    return parts.map((p) => {
+      const ids: number[] = []
+      const layoutItems: LayoutInput[] = []
+      for (const it of p.items) {
+        ids.push(it.imageId)
+        layoutItems.push({ id: it.imageId, ratio: it.width && it.height ? it.width / it.height : 1 })
+      }
+      const dir = byDir ? (p.items[0].aiDir ?? null) : undefined
+      return {
+        key: p.key,
+        timeline,
+        label: byDir ? (dir?.name ?? '其他建议') : monthLabel(p.key),
+        ids,
+        items: layoutItems,
+        aiDir: dir === undefined ? undefined : { name: dir?.name ?? null, isNew: dir?.isNew ?? false }
+      }
+    })
+  })
+
+  // 仅当分组、容器总宽或缩放档位变化时重算流体换行，开合右栏时复用行划分
+  const fluidGroups = computed<Array<Omit<GridPartition, 'items'> & { fluid: FluidGalleryRow[] }>>(() => {
+    const fullWidth = deps.galleryWidth.value - GRID_PAD_RIGHT - ROW_INSET * 2
+    if (fullWidth <= TILE_CHROME) {
+      return []
+    }
+    const targetHeight = deps.rowHeight()
+    return partitions.value.map(({ items, ...group }) => ({
+      ...group,
+      fluid: fluidGalleryRows(items, fullWidth, targetHeight)
+    }))
+  })
+
+  const groups = computed<GridGroup[]>(() => {
+    const fullWidth = deps.galleryWidth.value - GRID_PAD_RIGHT - ROW_INSET * 2
+    if (fullWidth <= TILE_CHROME) {
+      return []
+    }
+    const contentW = deps.gridContentWidth.value > 0 ? deps.gridContentWidth.value : fullWidth
+    const targetHeight = deps.rowHeight()
+    return fluidGroups.value.map(({ fluid, ...group }) => {
+      const layout = computeVirtualRows(fluid, contentW, fullWidth, targetHeight)
+      return { ...group, rows: layout.rows, canvasHeightPx: layout.canvasHeightPx }
+    })
+  })
+
+  // 仅随 groups 重建行索引与 tile -> flatIndex 查找表，canvasOffsets 变化时不重建大 Map
+  const flatBase = computed(() => {
+    const rows: FlatRow[] = []
+    const tileIndex = new Map<number, number>()
+    const bounds: Array<{ start: number; end: number }> = []
+    const gs = groups.value
+    for (let gi = 0; gi < gs.length; gi++) {
+      const g = gs[gi]
+      const start = rows.length
+      for (let ri = 0; ri < g.rows.length; ri++) {
+        const vr = g.rows[ri]
+        const flatIndex = rows.length
+        const entry: FlatRow = {
+          flatIndex,
+          groupIndex: gi,
+          rowIndex: ri,
+          firstId: vr.row.tiles[0].id,
+          tiles: vr.row.tiles,
+          imageHeight: vr.row.imageHeight,
+          offsetInGroup: vr.offsetInGroup,
+          top: vr.offsetInGroup,
+          height: vr.rowHeightPx
+        }
+        rows.push(entry)
+        for (const t of vr.row.tiles) {
+          tileIndex.set(t.id, flatIndex)
+        }
+      }
+      bounds.push({ start, end: rows.length })
+    }
+    return { rows, tileIndex, bounds }
+  })
+
+  const flatLayout = computed<FlatLayoutState>(() => {
+    const { rows, tileIndex, bounds } = flatBase.value
+    const offsets = deps.canvasOffsets.value
+    let hasNonZeroOffset = false
+    for (let gi = 0; gi < bounds.length; gi++) {
+      if ((offsets[gi] ?? 0) !== 0) {
+        hasNonZeroOffset = true
+        break
+      }
+    }
+    const flat = hasNonZeroOffset
+      ? rows.map((r) => {
+          const canvasTop = offsets[r.groupIndex] ?? 0
+          return canvasTop === 0 ? r : { ...r, top: canvasTop + r.offsetInGroup }
+        })
+      : rows
+    const byTileId: FlatLayoutLookup = {
+      get: (id: number): FlatRow | undefined => {
+        const idx = tileIndex.get(id)
+        return idx === undefined ? undefined : flat[idx]
+      }
+    }
+    return { flat, byTileId, bounds }
+  })
+
+  const visibleRange = computed(() =>
+    binarySearchVisibleRows(flatLayout.value.flat, deps.scrollTop.value, deps.viewportHeight.value, OVERSCAN_PX)
+  )
+
+  const visibleRowsByGroup = computed(() => {
+    const { flat, bounds } = flatLayout.value
+    const { start, end } = visibleRange.value
+    const result: FlatRow[][] = bounds.map(() => [])
+    if (start >= end) {
+      return result
+    }
+    for (let gi = 0; gi < bounds.length; gi++) {
+      const b = bounds[gi]
+      const lo = Math.max(b.start, start)
+      const hi = Math.min(b.end, end)
+      if (lo < hi) {
+        result[gi] = flat.slice(lo, hi)
+      }
+    }
+    return result
+  })
+
+  return {
+    partitions,
+    fluidGroups,
+    groups,
+    flatLayout,
+    visibleRange,
+    visibleRowsByGroup
+  }
+}
 
 // 图片网格：按月分组、等高行排版、多选、键盘移动和缩放。
 export default defineComponent({
@@ -82,104 +302,25 @@ export default defineComponent({
     const monthOffsets = ref<Array<{ top: number; label: string }>>([])
     const totalLayoutHeight = ref(0)
 
-    const byId = computed(() => new Map(gallery.items.map((i) => [i.imageId, i])))
-    const item = (id: number): GalleryItemVO => byId.value.get(id) as GalleryItemVO
+    const item = (id: number): GalleryItemVO => gallery.byIdMap.get(id) as GalleryItemVO
     // R-18 图在网格里遮挡（设置里可以关掉模糊）
     const masked = (id: number): boolean => item(id).isR18 && settings.values.r18Blur
+    // 仅在渲染分组标题栏复选框时计算是否全选，不进入布局计算链
+    const isGroupAllSelected = (g: Pick<GridGroup, 'ids'>): boolean =>
+      areAllGroupIdsSelected(g.ids, gallery.selectedSet, gallery.multi)
 
-    // 按导入月份或拍摄月份分组；按大小、名称排序时不分组
-    const partitions = computed(() => {
-      const sort = gallery.nameOnly ? 'new' : gallery.sort
-      // “AI 建议”视图：主进程已经按目标类目录排在一起，这里按目录分组（有这类建议时才分）
-      const aiView = viewStore.page === 'gallery' && viewStore.view === 'ai'
-      const byDir = aiView && gallery.items.some((i) => i.aiDir)
-      const timeline = !aiView && settings.values.groupByMonth && (sort === 'new' || sort === 'old' || sort === 'taken')
-      const keyOf = (i: GalleryItemVO): string => (sort === 'taken' ? monthKey(i.takenAt) : monthKey(i.importedAt))
-      const parts = byDir
-        ? groupConsecutive(gallery.items, (i) => (i.aiDir ? `dir:${i.aiDir.name}` : 'dir:'))
-        : timeline
-          ? groupConsecutive(gallery.items, keyOf)
-          : [{ key: 'all', items: gallery.items }]
-      const ratioOf = (i: GalleryItemVO): number => (i.width && i.height ? i.width / i.height : 1)
-      return parts.map((p) => {
-        const ids = p.items.map((i) => i.imageId)
-        const dir = byDir ? (p.items[0].aiDir ?? null) : undefined
-        return {
-          key: p.key,
-          timeline,
-          label: byDir ? (dir?.name ?? '其他建议') : monthLabel(p.key),
-          ids,
-          allOn: gallery.multi && ids.every((id) => gallery.isSelected(id)),
-          items: p.items.map((i) => ({ id: i.imageId, ratio: ratioOf(i) })),
-          aiDir: dir === undefined ? undefined : { name: dir?.name ?? null, isNew: dir?.isNew ?? false }
-        }
-      })
-    })
-
-    const groups = computed<GridGroup[]>(() => {
-      const fullWidth = galleryWidth.value - GRID_PAD_RIGHT - ROW_INSET * 2
-      if (fullWidth <= TILE_CHROME) return []
-      const contentW = gridContentWidth.value > 0 ? gridContentWidth.value : fullWidth
-      return partitions.value.map(({ items, ...group }) => {
-        const fluid = fluidGalleryRows(items, fullWidth, gallery.rowHeight)
-        const layout = computeVirtualRows(fluid, contentW, fullWidth, gallery.rowHeight)
-        return { ...group, rows: layout.rows, canvasHeightPx: layout.canvasHeightPx }
-      })
-    })
-
-    const flatLayout = computed(() => {
-      const flat: FlatRow[] = []
-      const byTileId = new Map<number, FlatRow>()
-      const bounds: Array<{ start: number; end: number }> = []
-      const offsets = canvasOffsets.value
-      const gs = groups.value
-      for (let gi = 0; gi < gs.length; gi++) {
-        const g = gs[gi]
-        const canvasTop = offsets[gi] ?? 0
-        const start = flat.length
-        for (let ri = 0; ri < g.rows.length; ri++) {
-          const vr = g.rows[ri]
-          const entry: FlatRow = {
-            flatIndex: flat.length,
-            groupIndex: gi,
-            rowIndex: ri,
-            firstId: vr.row.tiles[0].id,
-            tiles: vr.row.tiles,
-            imageHeight: vr.row.imageHeight,
-            offsetInGroup: vr.offsetInGroup,
-            top: canvasTop + vr.offsetInGroup,
-            height: vr.rowHeightPx
-          }
-          flat.push(entry)
-          for (const t of vr.row.tiles) {
-            byTileId.set(t.id, entry)
-          }
-        }
-        bounds.push({ start, end: flat.length })
-      }
-      return { flat, byTileId, bounds }
-    })
-
-    const visibleRange = computed(() =>
-      binarySearchVisibleRows(flatLayout.value.flat, scrollTop.value, viewportHeight.value, OVERSCAN_PX)
-    )
-
-    const visibleRowsByGroup = computed(() => {
-      const { flat, bounds } = flatLayout.value
-      const { start, end } = visibleRange.value
-      const result: FlatRow[][] = bounds.map(() => [])
-      if (start >= end) {
-        return result
-      }
-      for (let gi = 0; gi < bounds.length; gi++) {
-        const b = bounds[gi]
-        const lo = Math.max(b.start, start)
-        const hi = Math.min(b.end, end)
-        if (lo < hi) {
-          result[gi] = flat.slice(lo, hi)
-        }
-      }
-      return result
+    const { groups, flatLayout, visibleRowsByGroup } = createImageGridLayout({
+      items: () => gallery.items,
+      sort: () => gallery.sort,
+      nameOnly: () => gallery.nameOnly,
+      rowHeight: () => gallery.rowHeight,
+      aiView: () => aiView.value,
+      groupByMonth: () => settings.values.groupByMonth,
+      galleryWidth,
+      gridContentWidth,
+      viewportHeight,
+      scrollTop,
+      canvasOffsets
     })
 
     // 窗口宽度或缩放档位变化时锚住当前视口顶部那一行，避免虚拟绝对定位下滚偏
@@ -209,8 +350,8 @@ export default defineComponent({
       const grid = gridRef.value
       const gs = groups.value
       if (!grid || gs.length === 0) {
-        canvasOffsets.value = []
-        monthOffsets.value = []
+        if (canvasOffsets.value.length > 0) canvasOffsets.value = []
+        if (monthOffsets.value.length > 0) monthOffsets.value = []
         totalLayoutHeight.value = 0
         pendingAnchor = null
         return
@@ -226,8 +367,12 @@ export default defineComponent({
           nextMonths.push({ top: section.offsetTop, label: gs[i].label })
         }
       }
-      canvasOffsets.value = nextCanvas
-      monthOffsets.value = nextMonths
+      if (!sameNumberArray(canvasOffsets.value, nextCanvas)) {
+        canvasOffsets.value = nextCanvas
+      }
+      if (!sameMonthOffsets(monthOffsets.value, nextMonths)) {
+        monthOffsets.value = nextMonths
+      }
       const lastIdx = gs.length - 1
       totalLayoutHeight.value = nextCanvas[lastIdx] + gs[lastIdx].canvasHeightPx + GRID_PAD_BOTTOM
       if (pendingAnchor) {
@@ -401,20 +546,21 @@ export default defineComponent({
         void suggest.decide(gallery.targets(), key === 'a')
         return
       }
-      const order = gallery.items.map((i) => i.imageId)
-      if (order.length === 0) {
+      const items = gallery.items
+      if (items.length === 0) {
         return
       }
-      const cur = gallery.primary ?? order[0]
+      const cur = gallery.primary ?? items[0].imageId
       let next: number | null = null
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        const i = order.indexOf(cur)
-        next = order[Math.min(order.length - 1, Math.max(0, i + (e.key === 'ArrowLeft' ? -1 : 1)))]
+        const curItem = gallery.byIdMap.get(cur)
+        const i = curItem ? items.indexOf(curItem) : -1
+        next = items[Math.min(items.length - 1, Math.max(0, i + (e.key === 'ArrowLeft' ? -1 : 1)))].imageId
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         next = verticalNeighbor(cur, e.key === 'ArrowUp' ? -1 : 1)
       } else if (e.key === 'Home' || e.key === 'End') {
         // Home / End：跳到第一张、最后一张
-        next = e.key === 'Home' ? order[0] : order[order.length - 1]
+        next = e.key === 'Home' ? items[0].imageId : items[items.length - 1].imageId
       } else if (e.key === 'Escape') {
         gallery.collapse()
         return
@@ -429,7 +575,12 @@ export default defineComponent({
         return
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault()
-        gallery.setMany(order, cur)
+        const picked: number[] = []
+        const limit = Math.min(items.length, MAX_SELECTION + 1)
+        for (let i = 0; i < limit; i++) {
+          picked.push(items[i].imageId)
+        }
+        gallery.setMany(picked, cur)
         return
       } else {
         return
@@ -520,6 +671,7 @@ export default defineComponent({
       totalLayoutHeight,
       item,
       masked,
+      isGroupAllSelected,
       thumbUrl,
       onTileClick,
       onTileDblClick,

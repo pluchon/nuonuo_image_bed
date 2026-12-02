@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { CUSTOM_BACKGROUND_NAME } from '@shared/settings'
+import { THUMB_CACHE_POLICY } from '../config/runtimePolicy'
 
 // 自定义协议名：渲染进程通过 ltm://thumb/{hash}.webp 加载缩略图、ltm://file/{fileId} 加载原图、ltm://bg/{名字} 加载自定义背景，不经 IPC 传图片数据
 export const LTM_SCHEME = 'ltm'
@@ -12,10 +13,10 @@ const THUMB_NAME = /^[0-9a-f]{64}\.webp$/
 // 原图只认图库里的文件 id，不接受路径
 const FILE_ID = /^[1-9][0-9]{0,15}$/
 
-// 缩略图内存 LRU 缓存上限：单文件不超过 256 KiB，总容量 16 MiB，最多 400 条
-export const THUMB_CACHE_MAX_BYTES = 16 * 1024 * 1024
-export const THUMB_CACHE_MAX_ENTRIES = 400
-export const THUMB_CACHE_MAX_SINGLE_BYTES = 256 * 1024
+// 缩略图内存 LRU 缓存上限：由 THUMB_CACHE_POLICY 集中管理（单文件 256 KiB，总容量 48 MiB，最多 1200 条）
+export const THUMB_CACHE_MAX_BYTES = THUMB_CACHE_POLICY.maxBytes
+export const THUMB_CACHE_MAX_ENTRIES = THUMB_CACHE_POLICY.maxEntries
+export const THUMB_CACHE_MAX_SINGLE_BYTES = THUMB_CACHE_POLICY.maxSingleBytes
 
 const THUMB_RESPONSE_HEADERS = {
   'Content-Type': 'image/webp',
@@ -25,7 +26,9 @@ const THUMB_RESPONSE_HEADERS = {
 export type ThumbReader = (filePath: string) => Promise<Uint8Array>
 
 const thumbCache = new Map<string, Uint8Array>()
+const inFlightReads = new Map<string, Promise<Uint8Array | null>>()
 let thumbCacheBytes = 0
+let cacheEpoch = 0
 
 function createCachedThumbResponse(buf: Uint8Array): Response {
   return new Response(new Uint8Array(buf), {
@@ -35,7 +38,7 @@ function createCachedThumbResponse(buf: Uint8Array): Response {
 }
 
 function setThumbCache(name: string, bytes: Uint8Array): void {
-  if (bytes.byteLength > THUMB_CACHE_MAX_SINGLE_BYTES) {
+  if (bytes.byteLength > THUMB_CACHE_POLICY.maxSingleBytes) {
     return
   }
   const existing = thumbCache.get(name)
@@ -46,7 +49,7 @@ function setThumbCache(name: string, bytes: Uint8Array): void {
   const copy = new Uint8Array(bytes)
   thumbCache.set(name, copy)
   thumbCacheBytes += copy.byteLength
-  while (thumbCacheBytes > THUMB_CACHE_MAX_BYTES || thumbCache.size > THUMB_CACHE_MAX_ENTRIES) {
+  while (thumbCacheBytes > THUMB_CACHE_POLICY.maxBytes || thumbCache.size > THUMB_CACHE_POLICY.maxEntries) {
     const oldest = thumbCache.keys().next()
     if (oldest.done) break
     const evicted = thumbCache.get(oldest.value)
@@ -56,7 +59,9 @@ function setThumbCache(name: string, bytes: Uint8Array): void {
 }
 
 export function clearThumbProtocolCache(): void {
+  cacheEpoch++
   thumbCache.clear()
+  inFlightReads.clear()
   thumbCacheBytes = 0
 }
 
@@ -74,13 +79,30 @@ export async function handleThumbRequest(
     thumbCache.set(name, hit)
     return createCachedThumbResponse(hit)
   }
-  let bytes: Uint8Array
-  try {
-    bytes = await reader(join(thumbsDir, name))
-  } catch {
+  const filePath = join(thumbsDir, name)
+  let pending = inFlightReads.get(filePath)
+  if (!pending) {
+    const epoch = cacheEpoch
+    pending = Promise.resolve()
+      .then(() => reader(filePath))
+      .then((bytes) => {
+        if (epoch === cacheEpoch) {
+          setThumbCache(name, bytes)
+        }
+        return bytes
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (inFlightReads.get(filePath) === pending) {
+          inFlightReads.delete(filePath)
+        }
+      })
+    inFlightReads.set(filePath, pending)
+  }
+  const bytes = await pending
+  if (!bytes) {
     return new Response('Not Found', { status: 404 })
   }
-  setThumbCache(name, bytes)
   return createCachedThumbResponse(bytes)
 }
 

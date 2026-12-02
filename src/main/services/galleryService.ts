@@ -29,7 +29,7 @@ import {
   type GalleryFilter,
   type GalleryRow
 } from '../repositories/galleryRepository'
-import { findActiveRootById, findActiveRootsByKind } from '../repositories/libraryRootRepository'
+import { findActiveRootById, findActiveRoots, findActiveRootsByKind } from '../repositories/libraryRootRepository'
 import { THUMB_FAILED, THUMB_READY } from '../repositories/imageRepository'
 import { findTagsOfImage } from '../repositories/tagRepository'
 import { findPendingSummary } from '../repositories/aiResultRepository'
@@ -275,7 +275,16 @@ function toItem(row: GalleryRow, offline: Set<number>): GalleryItemVO {
 
 // 排序：时间相同时按图片 id 保证顺序稳定
 function sortItems(items: GalleryItemVO[], sort: GalleryQueryDTO['sort']): GalleryItemVO[] {
-  const t = (iso: string | null): number => (iso ? new Date(iso).getTime() : 0)
+  const timeCache = new Map<string, number>()
+  const t = (iso: string | null): number => {
+    if (!iso) return 0
+    let ms = timeCache.get(iso)
+    if (ms === undefined) {
+      ms = Date.parse(iso)
+      timeCache.set(iso, ms)
+    }
+    return ms
+  }
   const byNew = (a: GalleryItemVO, b: GalleryItemVO): number => t(b.importedAt) - t(a.importedAt) || b.imageId - a.imageId
   const compare: Record<GalleryQueryDTO['sort'], (a: GalleryItemVO, b: GalleryItemVO) => number> = {
     new: byNew,
@@ -298,22 +307,13 @@ export async function listGallery(query: GalleryQueryDTO): Promise<GalleryListVO
   const version = getLibraryVersion()
   const now = new Date()
   const filter = await toFilter(query, now)
-  const rows = await findGalleryRows(filter)
-  const offline = await offlineRoots(rows)
-  const byImage = new Map<number, GalleryRow[]>()
-  for (const row of rows) {
-    const list = byImage.get(row.imageId)
-    if (list) {
-      list.push(row)
-    } else {
-      byImage.set(row.imageId, [row])
-    }
-  }
+  const roots = await findActiveRoots()
+  const offline = await offlineRoots(roots.map((r) => ({ rootId: r.id, rootPath: r.path })))
+  const rows = await findGalleryRows({ ...filter, distinctByImage: true, offlineRootIds: [...offline] })
   // 更多筛选只在全部图片、R-18 图、类目录里生效（PG 已下推，此处保留做兜底）
   const more = query.view === 'all' || query.view === 'r18' || query.view === 'category' ? query.more : undefined
-  const items = [...byImage.values()]
-    .map((list) => toItem(pickRepresentative(list, offline), offline))
-    .filter((item) => matchMore(item, more, now))
+  const mapped = rows.map((row) => toItem(row, offline))
+  const items = more ? mapped.filter((item) => matchMore(item, more, now)) : mapped
   const result: GalleryListVO =
     query.view === 'ai'
       ? { items: await withAiOrder(items) }
@@ -356,7 +356,12 @@ export async function itemsOfImages(
   const offline = await offlineRoots(rows)
   const byImage = new Map<number, GalleryRow[]>()
   for (const row of rows) {
-    byImage.set(row.imageId, [...(byImage.get(row.imageId) ?? []), row])
+    const list = byImage.get(row.imageId)
+    if (list) {
+      list.push(row)
+    } else {
+      byImage.set(row.imageId, [row])
+    }
   }
   const out: GalleryItemVO[] = []
   for (const id of imageIds) {

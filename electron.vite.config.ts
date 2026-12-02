@@ -8,12 +8,13 @@ export default defineConfig({
     resolve: {
       alias: { '@shared': resolve('src/shared') }
     },
-    // 本地分级跑在单独的 utilityProcess 里，要单独打一个入口
+    // 本地分级跑在单独的 utilityProcess 里，媒体解码跑在 worker_threads 里，分别打独立入口
     build: {
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
-          ratingWorker: resolve('src/main/workers/ratingWorker.ts')
+          ratingWorker: resolve('src/main/workers/ratingWorker.ts'),
+          mediaWorker: resolve('src/main/workers/mediaWorker.ts')
         }
       }
     }

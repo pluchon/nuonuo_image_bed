@@ -9,14 +9,14 @@
           <span class="image-grid__dash" aria-hidden="true" />
           <button
             class="image-grid__all"
-            :class="{ 'image-grid__all--on': g.allOn }"
+            :class="{ 'image-grid__all--on': isGroupAllSelected(g) }"
             type="button"
             role="checkbox"
-            :aria-checked="g.allOn"
-            :aria-label="g.allOn ? '取消选择' : '选择本月'"
+            :aria-checked="isGroupAllSelected(g)"
+            :aria-label="isGroupAllSelected(g) ? '取消选择' : '选择本月'"
             @click="gallery.toggleGroup(g.ids)"
           >
-            {{ g.allOn ? '✓' : '' }}
+            {{ isGroupAllSelected(g) ? '✓' : '' }}
           </button>
           <span class="image-grid__count">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="9" cy="9" r="2" /><path d="M21 15l-5-5L5 21" /></svg>{{ g.ids.length }} 张
