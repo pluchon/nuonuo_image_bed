@@ -4,14 +4,16 @@
       <section class="dup-dlg__card nn-dlg-panel" role="dialog" aria-modal="true" aria-label="重复图片" @click.stop>
         <div class="dup-dlg__head">
           <h2 class="dup-dlg__title">重复图片</h2>
-          <span v-if="!loading && !error && groups.length > 0" class="dup-dlg__pill">
-            可释放 {{ formatBytes(selectedBytes) }}
-          </span>
-          <button ref="closeRef" class="dup-dlg__close" type="button" aria-label="关闭" :disabled="busy" @click="close">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
-              <path d="M8.5 8.5l7 7M15.5 8.5l-7 7" />
-            </svg>
-          </button>
+          <div class="dup-dlg__head-actions">
+            <button class="dup-dlg__rescan" type="button" :disabled="loading || busy" @click="rescan">
+              重新检查
+            </button>
+            <button ref="closeRef" class="dup-dlg__close" type="button" aria-label="关闭" :disabled="busy" @click="close">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true">
+                <path d="M8.5 8.5l7 7M15.5 8.5l-7 7" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div class="dup-dlg__body nn-noscroll">
@@ -21,7 +23,7 @@
 
           <div v-else-if="error" class="dup-dlg__state">
             <p class="dup-dlg__empty">{{ error }}</p>
-            <button class="dup-dlg__retry" type="button" @click="scan">重试</button>
+            <button class="dup-dlg__retry" type="button" @click="rescan">重试</button>
           </div>
 
           <p v-else-if="groups.length === 0" class="dup-dlg__empty">没有发现重复图片</p>
@@ -34,6 +36,20 @@
                 </span>
                 <span class="dup-dlg__rule" aria-hidden="true" />
                 <span class="dup-dlg__count">{{ g.items.length }} 份</span>
+                <button
+                  class="dup-dlg__group-chk"
+                  :class="{ 'dup-dlg__group-chk--on': isGroupSelected(g) }"
+                  type="button"
+                  role="checkbox"
+                  :aria-checked="isGroupSelected(g)"
+                  aria-label="选择这一组"
+                  :disabled="busy"
+                  @click="toggleGroup(g)"
+                >
+                  <svg v-if="isGroupSelected(g)" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M5 12.5l4.5 4.5L19 7.5" />
+                  </svg>
+                </button>
               </div>
 
               <div class="dup-dlg__grid">
@@ -77,14 +93,29 @@
         </div>
 
         <div v-if="!loading && !error && groups.length > 0" class="dup-dlg__foot">
-          <button
-            class="dup-dlg__clean"
-            type="button"
-            :disabled="busy || selectedIds.length === 0"
-            @click="cleanSelected"
-          >
-            {{ selectedIds.length > 0 ? `清理多余副本（${selectedIds.length} · ${formatBytes(selectedBytes)}）` : '清理多余副本' }}
-          </button>
+          <div class="dup-dlg__stats">
+            <span class="dup-dlg__stat">可释放 {{ formatBytes(totalReclaimableBytes) }}</span>
+            <span class="dup-dlg__stat-sep" aria-hidden="true" />
+            <span class="dup-dlg__stat">已选中 {{ formatBytes(selectedBytes) }}</span>
+          </div>
+          <div class="dup-dlg__actions">
+            <button
+              class="dup-dlg__clean dup-dlg__clean--sel"
+              type="button"
+              :disabled="busy || selectedIds.length === 0"
+              @click="cleanSelected"
+            >
+              清理选中的
+            </button>
+            <button
+              class="dup-dlg__clean dup-dlg__clean--all"
+              type="button"
+              :disabled="busy || allReclaimableIds.length === 0"
+              @click="cleanAll"
+            >
+              清理全部
+            </button>
+          </div>
         </div>
       </section>
     </div>

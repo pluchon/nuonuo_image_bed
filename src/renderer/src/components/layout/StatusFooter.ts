@@ -1,4 +1,5 @@
 import { computed, defineComponent, onBeforeUnmount, ref } from 'vue'
+import { useDuplicatesStore } from '@/stores/duplicates'
 import { useLibraryStore } from '@/stores/library'
 import { useScanStore } from '@/stores/scan'
 import { useToastStore } from '@/stores/toast'
@@ -32,6 +33,7 @@ export default defineComponent({
     const library = useLibraryStore()
     const scan = useScanStore()
     const toast = useToastStore()
+    const duplicates = useDuplicatesStore()
     const now = ref(Date.now())
     const timer = setInterval(() => {
       now.value = Date.now()
@@ -55,6 +57,10 @@ export default defineComponent({
       scan.start(null).catch((err: unknown) => toast.show(err instanceof Error ? err.message : String(err), 'error'))
     }
 
-    return { countText, scanText, scanning: computed(() => scan.running), onRescan }
+    const onOpenDuplicates = (): void => {
+      void duplicates.openDialog()
+    }
+
+    return { countText, scanText, scanning: computed(() => scan.running), onRescan, duplicates, onOpenDuplicates }
   }
 })

@@ -1,6 +1,20 @@
 <template>
   <footer class="status-footer">
     <LookCapsule />
+    <button
+      class="status-footer__dup"
+      :class="{ 'status-footer__dup--open': duplicates.open }"
+      type="button"
+      :aria-expanded="duplicates.open"
+      aria-haspopup="dialog"
+      @click="onOpenDuplicates"
+    >
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="8" y="8" width="12" height="12" rx="3" />
+        <path d="M16 8V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h2" />
+      </svg>
+      <span>找重复图片</span>
+    </button>
     <RatingProgress />
     <span class="status-footer__grow" aria-hidden="true" />
     <span class="status-footer__item">

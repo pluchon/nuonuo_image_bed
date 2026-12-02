@@ -4,6 +4,7 @@ import { onRatingR18 } from '@/api/rating'
 import { onSuggested } from '@/api/look'
 import CommandPalette from '@/components/dialogs/CommandPalette.vue'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
+import DuplicateDialog from '@/components/dialogs/DuplicateDialog.vue'
 import SettingsDialog from '@/components/dialogs/SettingsDialog.vue'
 import TransferDialog from '@/components/dialogs/TransferDialog.vue'
 import AppToast from '@/components/feedback/AppToast.vue'
@@ -31,7 +32,7 @@ function errText(err: unknown): string {
 // 主界面外壳：左侧导航卡片、主区（图库或标签管理）、底栏，以及各种对话框、目录右键菜单和顶部提示条（照原型主画板）
 export default defineComponent({
   name: 'AppShell',
-  components: { SideNav, GalleryView, TagsView, AssistantView, StatusFooter, TransferDialog, FolderMenu, ConfirmDialog, ImageViewer, SettingsDialog, CommandPalette, AppToast },
+  components: { SideNav, GalleryView, TagsView, AssistantView, StatusFooter, TransferDialog, FolderMenu, ConfirmDialog, ImageViewer, SettingsDialog, DuplicateDialog, CommandPalette, AppToast },
   setup() {
     const library = useLibraryStore()
     const scan = useScanStore()

@@ -32,6 +32,7 @@
     />
     <ImageViewer />
     <SettingsDialog />
+    <DuplicateDialog />
     <CommandPalette :open="paletteOpen" @close="paletteOpen = false" />
     <AppToast />
   </div>

@@ -1,4 +1,4 @@
-import type { DeleteResultVO, DuplicateScanVO, GalleryListVO, GalleryQueryDTO, ImageDetailVO } from '@shared/api'
+import type { DeleteResultVO, DuplicateFindOptionsDTO, DuplicateScanVO, GalleryListVO, GalleryQueryDTO, ImageDetailVO } from '@shared/api'
 import { unwrap } from './request'
 
 // 网格数据：主进程按条件过滤、排好序
@@ -32,8 +32,8 @@ export function openFileWithDefault(fileId: number): Promise<void> {
 }
 
 // 检查重复与近似图片组
-export function findDuplicates(): Promise<DuplicateScanVO> {
-  return unwrap(window.api.gallery.findDuplicates())
+export function findDuplicates(options?: DuplicateFindOptionsDTO): Promise<DuplicateScanVO> {
+  return unwrap(window.api.gallery.findDuplicates(options))
 }
 
 // 按指定 fileId 列表删除多余副本（进回收站并支持撤销）
