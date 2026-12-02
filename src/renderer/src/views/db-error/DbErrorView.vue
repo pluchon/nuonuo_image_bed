@@ -6,21 +6,12 @@
       <div class="db-error__actions">
         <button class="db-error__retry" type="button" :disabled="busy" @click="onRetry">重试</button>
         <div v-if="isBroken" class="db-error__restore">
-          <template v-if="latestSnapshot">
-            <button
-              class="db-error__link"
-              type="button"
-              :disabled="busy"
-              @click="askRestore({ kind: 'snapshot', name: latestSnapshot.name })"
-            >恢复最近快照</button>
-            <span class="db-error__sep" aria-hidden="true" />
-          </template>
           <button
             class="db-error__link"
             type="button"
             :disabled="busy"
             @click="askRestore({ kind: 'pick' })"
-          >从备份恢复…</button>
+          >从文件恢复…</button>
         </div>
       </div>
     </section>

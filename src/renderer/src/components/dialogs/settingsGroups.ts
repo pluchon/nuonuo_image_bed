@@ -1,4 +1,4 @@
-import type { AutoSnapshotVO, DataInfoVO, RestoreBackupDTO } from '@shared/api'
+import type { DataInfoVO, RestoreBackupDTO } from '@shared/api'
 import { RANGE_LIMITS, type AiCredentialKey, type AppSettings } from '@shared/settings'
 import type { SettingsTab } from '@/stores/settings'
 import { formatBytes } from './useSettingsBackup'
@@ -21,7 +21,6 @@ export type SettingRow =
   | { type: 'path'; label: string; path: string; btn?: string; run?: () => void }
   | { type: 'credential'; label: string; key: AiCredentialKey }
   | { type: 'value'; label: string; value: string; btn?: string; run?: () => void }
-  | { type: 'actions'; label: string; secondary?: { label: string; run: () => void }; primary: { label: string; run: () => void } }
   | { type: 'update'; label: string }
   | { type: 'kbd'; label: string; keys: string[] }
 
@@ -56,14 +55,13 @@ export interface BuildGroupsParams {
   values: AppSettings
   hasBg: boolean
   info: DataInfoVO | null
-  latestSnapshot: AutoSnapshotVO | null
   totalImages: number
   save: (patch: Partial<AppSettings>) => void
+  pickAppearance: (appearance: AppSettings['appearance']) => void
   onOpenData: () => void
   onClean: () => Promise<void>
   onBackup: () => Promise<void>
   askRestore: (dto: RestoreBackupDTO) => void
-  openDuplicates: () => void
 }
 
 export function buildSettingsGroups(p: BuildGroupsParams): SettingGroup[] {
@@ -74,7 +72,7 @@ export function buildSettingsGroups(p: BuildGroupsParams): SettingGroup[] {
         {
           title: '主题',
           rows: [
-            seg('外观模式', s.appearance, [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']], (x) => p.save({ appearance: x as AppSettings['appearance'] })),
+            seg('外观模式', s.appearance, [['light', '浅色'], ['dark', '深色'], ['system', '跟随系统']], (x) => p.pickAppearance(x as AppSettings['appearance'])),
             { type: 'swatch', label: '主题色' }
           ]
         },
@@ -137,27 +135,14 @@ export function buildSettingsGroups(p: BuildGroupsParams): SettingGroup[] {
               label: '缩略图缓存',
               value: p.info ? formatBytes(p.info.cacheBytes) : '…',
               ...(p.info && p.info.cacheBytes > 0 ? { btn: '清理', run: () => void p.onClean() } : {})
-            },
-            { type: 'value', label: '重复图片', value: '', btn: '检查…', run: p.openDuplicates }
+            }
           ]
         },
         {
           title: '备份',
           rows: [
             { type: 'value', label: '图库数据', value: '', btn: '导出备份…', run: () => void p.onBackup() },
-            {
-              type: 'actions',
-              label: '恢复备份',
-              ...(p.latestSnapshot
-                ? {
-                    secondary: {
-                      label: '恢复最近快照',
-                      run: () => p.askRestore({ kind: 'snapshot', name: p.latestSnapshot!.name })
-                    }
-                  }
-                : {}),
-              primary: { label: '从文件恢复…', run: () => p.askRestore({ kind: 'pick' }) }
-            }
+            { type: 'value', label: '恢复备份', value: '', btn: '从文件恢复…', run: () => p.askRestore({ kind: 'pick' }) }
           ]
         }
       ]

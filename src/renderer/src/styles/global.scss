@@ -258,6 +258,21 @@ button:not(:disabled):not(.tile):active {
   scale: 0.96;
 }
 
+// 主题切换 View Transitions：旧帧铺底、新帧由 WAAPI clip-path 在上方扩散，不做默认交叉淡入
+html.nn-theme-vt::view-transition-old(root),
+html.nn-theme-vt::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html.nn-theme-vt::view-transition-old(root) {
+  z-index: 1;
+}
+
+html.nn-theme-vt::view-transition-new(root) {
+  z-index: 9999;
+}
+
 // 系统开了“减少动画”：全部几乎瞬间完成（保留结束状态，不影响逻辑）
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -265,5 +280,11 @@ button:not(:disabled):not(.tile):active {
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

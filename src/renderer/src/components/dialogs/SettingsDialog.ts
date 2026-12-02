@@ -8,9 +8,9 @@ import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
 import { defaultBackground } from '@/theme/palette'
 import { sceneOf } from '@/theme/scenes'
+import { queueNextThemeTransition } from '@/utils/themeTransition'
 import AiPolicySettings from './AiPolicySettings.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
-import DuplicateDialog from './DuplicateDialog.vue'
 import { buildSettingsGroups, TABS, type BoolKey, type RangeKey, type SettingGroup, type SettingRow } from './settingsGroups'
 import { useSettingsAi } from './useSettingsAi'
 import { formatBytes, useSettingsBackup } from './useSettingsBackup'
@@ -39,7 +39,7 @@ const SAVE_DELAY_MS = 250
 
 // 设置弹窗（照原型 setDlg）：900×620 磨砂玻璃，左侧分类、右侧分组卡片
 export default defineComponent({
-  components: { AiPolicySettings, ConfirmDialog, DuplicateDialog },
+  components: { AiPolicySettings, ConfirmDialog },
   name: 'SettingsDialog',
   setup() {
     const settings = useSettingsStore()
@@ -49,7 +49,6 @@ export default defineComponent({
     const toast = useToastStore()
 
     const update = ref<UpdatePhase>('idle')
-    const duplicateOpen = ref(false)
     const closeRef = ref<HTMLButtonElement | null>(null)
     let updateTimer: ReturnType<typeof setTimeout> | null = null
     let saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -77,7 +76,7 @@ export default defineComponent({
         save(patch)
       }
     }
-    // 滑块：界面先变，停下后再存
+    // 滑块：界面先变，停下后再存（不触发 View Transition）
     const onRange = (key: RangeKey, e: Event): void => {
       const value = Number((e.target as HTMLInputElement).value)
       settings.preview({ [key]: value })
@@ -86,6 +85,37 @@ export default defineComponent({
       saveTimer = setTimeout(flushPending, SAVE_DELAY_MS)
     }
     const toggle = (key: BoolKey): void => save({ [key]: !v.value[key] })
+
+    const pickAppearance = (next: AppSettings['appearance']): void => {
+      if (next === v.value.appearance) return
+      const nextTheme = next === 'system' ? (settings.systemDark ? 'dark' : 'light') : next
+      if (nextTheme !== settings.theme) {
+        queueNextThemeTransition({ kind: 'day-night' })
+      }
+      settings.preview({ appearance: next })
+      save({ appearance: next })
+    }
+
+    const pickAccent = (color: AppSettings['accent'], event?: MouseEvent): void => {
+      if (color === v.value.accent) return
+      const el = event?.currentTarget as HTMLElement | null | undefined
+      let x: number | undefined
+      let y: number | undefined
+      if (el && typeof el.getBoundingClientRect === 'function') {
+        const rect = el.getBoundingClientRect()
+        if (rect.width > 0 && rect.height > 0) {
+          x = rect.left + rect.width / 2
+          y = rect.top + rect.height / 2
+        }
+      }
+      if (x === undefined && typeof event?.clientX === 'number' && event.clientX > 0) {
+        x = event.clientX
+        y = event.clientY
+      }
+      queueNextThemeTransition({ kind: 'accent-ripple', x, y })
+      settings.preview({ accent: color })
+      save({ accent: color })
+    }
 
     // 背景格子：每个格子的底图和是否选中
     const bgTiles = computed(() =>
@@ -110,6 +140,9 @@ export default defineComponent({
         await replaceBg()
         return
       }
+      if (key === v.value.background) return
+      queueNextThemeTransition({ kind: 'canvas-sweep' })
+      settings.preview({ background: key })
       save({ background: key })
     }
     const replaceBg = async (): Promise<void> => {
@@ -148,16 +181,13 @@ export default defineComponent({
         values: v.value,
         hasBg: hasBg.value,
         info: backup.info.value,
-        latestSnapshot: backup.latestSnapshot.value,
         totalImages: library.overview?.counts.total ?? 0,
         save,
+        pickAppearance,
         onOpenData: backup.onOpenData,
         onClean: backup.onClean,
         onBackup: backup.onBackup,
-        askRestore: backup.askRestore,
-        openDuplicates: () => {
-          duplicateOpen.value = true
-        }
+        askRestore: backup.askRestore
       })
     )
 
@@ -181,7 +211,7 @@ export default defineComponent({
     }
 
     const onKey = (e: KeyboardEvent): void => {
-      if (backup.restoreAsk.value || duplicateOpen.value) return
+      if (backup.restoreAsk.value) return
       if (settings.dialogOpen && e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -195,22 +225,19 @@ export default defineComponent({
         if (open) {
           update.value = 'idle'
           void backup.loadInfo()
-          if (settings.tab === 'data') void backup.loadSnapshots()
           if (settings.tab === 'ai' && !ai.credentialStatus.value) void ai.loadCredentials()
           setTimeout(() => closeRef.value?.focus())
         } else {
-          duplicateOpen.value = false
           ai.persistCredentials()
         }
       }
     )
-    // 切到“数据与缓存”时重新读一次缓存大小与自动快照
+    // 切到“数据与缓存”或“图库”时重新读一次缓存大小与路径信息
     watch(
       () => settings.tab,
       (tab, previous) => {
         if (previous === 'ai') ai.persistCredentials()
         if (settings.dialogOpen && (tab === 'data' || tab === 'library')) void backup.loadInfo()
-        if (settings.dialogOpen && tab === 'data') void backup.loadSnapshots()
         if (settings.dialogOpen && tab === 'ai' && !ai.credentialStatus.value) void ai.loadCredentials()
       }
     )
@@ -245,8 +272,8 @@ export default defineComponent({
       updateUi,
       update,
       closeRef,
-      duplicateOpen,
       save,
+      pickAccent,
       toggle,
       onRange,
       flushPending,

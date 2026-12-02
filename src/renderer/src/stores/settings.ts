@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import type { ThemeMode } from '@shared/api'
 import { ACCENT_COLORS, APPEARANCE_MODES, DEFAULT_SETTINGS, type AppSettings } from '@shared/settings'
 import { fetchSettings, pickBackground, saveSettings } from '@/api/settings'
+import { queueNextThemeTransition } from '../utils/themeTransition'
 
 // 设置弹窗左侧的分类
 export type SettingsTab = 'look' | 'general' | 'library' | 'ai' | 'data' | 'keys' | 'about'
@@ -68,11 +69,14 @@ export const useSettingsStore = defineStore('settings', {
       this.values = { ...this.values, ...patch }
     },
     // 选自定义背景图（系统对话框）；取消时什么都不变
-    async pickBackground(): Promise<void> {
+    async pickBackground(): Promise<boolean> {
       const next = await pickBackground()
-      if (next) {
-        this.values = next
+      if (!next) {
+        return false
       }
+      queueNextThemeTransition({ kind: 'canvas-sweep' })
+      this.values = next
+      return true
     },
     openDialog(): void {
       this.dialogOpen = true
