@@ -166,7 +166,7 @@ export function createAppContainer(options: AppContainerOptions): AppContainer {
       return false
     })
     if (!scanResumed) await autoScanOnStart()
-    await ports.fileOps.syncWatching()
+    await ports.fileOps.syncWatching().catch((err: unknown) => log.warn('同步目录监听失败', err))
     ports.rating.schedule()
     await import('../services/ai/lookService').then(({ initLook }) => initLook()).catch((err: unknown) => log.error('看图队列启动失败', err))
     if (coordinator.snapshot().closing || coordinator.snapshot().suspended) return
@@ -194,6 +194,7 @@ export function createAppContainer(options: AppContainerOptions): AppContainer {
     coordinator.setSuspended(false)
     bumpLibraryVersion()
     ports.fileOps.invalidateRootCache()
+    ports.search.invalidateCache()
     clearThumbProtocolCache()
     await restoreLibrary()
     resumeLookAfterSuspend()

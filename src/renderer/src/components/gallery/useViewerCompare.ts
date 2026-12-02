@@ -23,7 +23,7 @@ export function formatBytes(n: number): string {
 
 export function resolveItemSource(it: GalleryItemVO | null, originalFailed: boolean, thumbFailed: boolean): ViewerSource {
   if (!it) return { kind: 'none', src: '' }
-  if (canShowOriginal(it.format) && !originalFailed) {
+  if (!it.missing && !it.offline && canShowOriginal(it.format) && !originalFailed) {
     return { kind: 'original', src: originalUrl(it.fileId, it.hash) }
   }
   if (it.thumb === 'READY' && !thumbFailed) {
@@ -39,6 +39,7 @@ export function resolvePlaceholder(it: GalleryItemVO | null, kind: ViewerSource[
 
 export function resolveThumbNote(it: GalleryItemVO | null, kind: ViewerSource['kind']): string {
   if (kind !== 'thumb' || !it) return ''
+  if (it.missing || it.offline) return '源文件已丢失'
   return canShowOriginal(it.format) ? '原图读不到，先显示缩略图' : `${it.format} 只能看缩略图`
 }
 

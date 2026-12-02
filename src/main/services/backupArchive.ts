@@ -1,16 +1,18 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, open, readdir, readFile, rename, rm, unlink, type FileHandle } from 'node:fs/promises'
+import { mkdir, open, readdir, readFile, rename, rm, stat, unlink, type FileHandle } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 import { PGlite } from '@electric-sql/pglite'
 import { vector } from '@electric-sql/pglite-pgvector'
+import { and, eq, inArray, ne } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
 import { BizError } from '../common/bizError'
 import { getLogger } from '../common/logger'
 import { publishExclusive } from '../common/publishFile'
+import { bumpLibraryVersion } from '../common/readCache'
 import { retryOnWinBusy } from '../common/winFs'
 import { getDatabase } from '../db/client'
 import * as schema from '../db/schema'
@@ -26,6 +28,106 @@ const TAR_BLOCK_SIZE = 512
 const TAR_CHECKSUM_OFFSET = 148
 const TAR_CHECKSUM_LENGTH = 8
 const INVALID_BACKUP_MESSAGE = '备份文件无效或已损坏'
+const RECONCILE_CHUNK = 500
+const RECONCILE_STAT_CONCURRENCY = 32
+
+async function isAccessibleDir(dirPath: string): Promise<boolean> {
+  try {
+    return (await stat(dirPath)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+async function isAccessibleFile(filePath: string): Promise<boolean> {
+  try {
+    return (await stat(filePath)).isFile()
+  } catch {
+    return false
+  }
+}
+
+async function updateStatusChunked(ids: number[], status: 'NORMAL' | 'MISSING'): Promise<void> {
+  if (ids.length === 0) return
+  const { db } = getDatabase()
+  for (let i = 0; i < ids.length; i += RECONCILE_CHUNK) {
+    await db.update(schema.imageFile).set({ status }).where(inArray(schema.imageFile.id, ids.slice(i, i + RECONCILE_CHUNK)))
+  }
+}
+
+/**
+ * 恢复备份后静默核对磁盘根目录与源文件：缺失标记为 MISSING，已恢复存在则恢复为 NORMAL；
+ * 绝不软删除任何 image / image_file 记录，也不触碰缩略图文件。
+ */
+export async function reconcileRestoredFiles(): Promise<{ checked: number; missing: number }> {
+  const { db } = getDatabase()
+  const roots = await db
+    .select({ id: schema.libraryRoot.id, path: schema.libraryRoot.path })
+    .from(schema.libraryRoot)
+    .where(eq(schema.libraryRoot.deleteState, 0))
+  const files = await db
+    .select({
+      id: schema.imageFile.id,
+      rootId: schema.imageFile.rootId,
+      relPath: schema.imageFile.relPath,
+      status: schema.imageFile.status
+    })
+    .from(schema.imageFile)
+    .where(and(eq(schema.imageFile.deleteState, 0), ne(schema.imageFile.status, 'DELETED')))
+
+  const rootPaths = new Map<number, string>()
+  const rootOnline = new Map<number, boolean>()
+  for (const root of roots) {
+    rootPaths.set(root.id, root.path)
+    rootOnline.set(root.id, await isAccessibleDir(root.path))
+  }
+
+  const toMarkMissing: number[] = []
+  const toRestoreNormal: number[] = []
+  const onlineFiles: typeof files = []
+  let missingCount = 0
+
+  for (const file of files) {
+    if (!rootOnline.get(file.rootId)) {
+      missingCount++
+      if (file.status !== 'MISSING') {
+        toMarkMissing.push(file.id)
+      }
+    } else {
+      onlineFiles.push(file)
+    }
+  }
+
+  let cursor = 0
+  const workerCount = Math.min(RECONCILE_STAT_CONCURRENCY, onlineFiles.length)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < onlineFiles.length) {
+        const file = onlineFiles[cursor++]
+        const rootPath = rootPaths.get(file.rootId)
+        const ok = rootPath ? await isAccessibleFile(join(rootPath, file.relPath)) : false
+        if (!ok) {
+          missingCount++
+          if (file.status !== 'MISSING') {
+            toMarkMissing.push(file.id)
+          }
+        } else if (file.status === 'MISSING') {
+          toRestoreNormal.push(file.id)
+        }
+      }
+    })
+  )
+
+  await updateStatusChunked(toMarkMissing, 'MISSING')
+  await updateStatusChunked(toRestoreNormal, 'NORMAL')
+  if (toMarkMissing.length > 0 || toRestoreNormal.length > 0) {
+    bumpLibraryVersion()
+  }
+  if (files.length > 0) {
+    log.info(`恢复后静默对账完成：核对 ${files.length} 个文件，${missingCount} 个源文件缺失`)
+  }
+  return { checked: files.length, missing: missingCount }
+}
 
 export async function writeAndClose(file: FileHandle, bytes: Buffer): Promise<void> {
   try {
@@ -268,6 +370,7 @@ export async function restoreBackupArchive(
         if (state !== 'READY') {
           throw new BizError('DEPENDENCY_FAILED', '恢复后的图库数据库无法打开')
         }
+        await reconcileRestoredFiles()
         await hooks.startServices()
       } catch (err) {
         log.error('备份恢复切换或重启失败，开始回滚原数据库', err)

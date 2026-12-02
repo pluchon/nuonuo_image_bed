@@ -107,10 +107,10 @@ export default defineComponent({
         return null
       }
       if (loc.offline) {
-        return { kind: 'offline', title: '原图暂时打不开' }
+        return { kind: 'offline', title: '源文件已丢失' }
       }
       if (loc.missing) {
-        return { kind: 'missing', title: '文件不见了' }
+        return { kind: 'missing', title: '源文件已丢失' }
       }
       if (detail.value.thumb === 'FAILED') {
         return { kind: 'broken', title: '无法预览' }

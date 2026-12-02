@@ -2,10 +2,15 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
+import sharp from 'sharp'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BizError } from '../../src/main/common/bizError'
 import { getDatabase } from '../../src/main/db/client'
+import { reconcileRestoredFiles } from '../../src/main/services/backupArchive'
 import { bootDatabase, getDbBootState, shutdownDatabase, type DatabaseLocation } from '../../src/main/services/databaseService'
+import { addRoot } from '../../src/main/services/libraryService'
+import { shutdownMediaWorkers } from '../../src/main/services/scan/mediaWorkerPool'
+import { configureScan, startScan, whenScanIdle } from '../../src/main/services/scan/scanService'
 import {
   exportBackup,
   isAutoSnapshotFileName,
@@ -58,6 +63,8 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  await whenScanIdle().catch(() => undefined)
+  await shutdownMediaWorkers().catch(() => undefined)
   await shutdownDatabase(location.lockFile).catch(() => undefined)
   rmSync(dir, { recursive: true, force: true })
 })
@@ -257,5 +264,92 @@ describe('restoreBackupArchive 一键恢复闭环', () => {
     expect(startServices).toHaveBeenCalledTimes(1)
     const images = (await getDatabase().pg.query<{ display_name: string }>('SELECT display_name FROM image')).rows
     expect(images).toEqual([{ display_name: '救回的图' }])
+  })
+
+  it('恢复备份后对已删源图与已删源目录静默标为 MISSING，不删图库与缩略图且后续扫描不误删', async () => {
+    expect(await bootDatabase(location)).toBe('READY')
+    const sourceA = join(dir, 'sourceA')
+    const sourceB = join(dir, 'sourceB')
+    const thumbs = join(dir, 'thumbs')
+    const home = join(dir, 'library')
+    mkdirSync(sourceA, { recursive: true })
+    mkdirSync(sourceB, { recursive: true })
+    mkdirSync(thumbs, { recursive: true })
+    mkdirSync(home, { recursive: true })
+
+    await sharp({ create: { width: 16, height: 16, channels: 3, background: '#7A63C9' } }).png().toFile(join(sourceA, 'a1.png'))
+    await sharp({ create: { width: 16, height: 16, channels: 3, background: '#C25B85' } }).png().toFile(join(sourceA, 'a2.png'))
+    await sharp({ create: { width: 16, height: 16, channels: 3, background: '#3F8F7B' } }).png().toFile(join(sourceB, 'b1.png'))
+
+    configureScan({ thumbsDir: thumbs, categoryHomeOverride: home })
+    const rootA = await addRoot(sourceA, home)
+    await addRoot(sourceB, home)
+    await whenScanIdle()
+
+    const backupPath = join(dir, 'two-roots.tar.gz')
+    await exportBackup(backupPath)
+
+    // 删掉 A 中 1 张图，删掉整个目录 B
+    rmSync(join(sourceA, 'a2.png'))
+    rmSync(sourceB, { recursive: true, force: true })
+
+    const startServices = vi.fn(async () => undefined)
+    await expect(
+      restoreBackupArchive(backupPath, location, {
+        stopServices: async () => undefined,
+        startServices
+      })
+    ).resolves.toBeUndefined()
+
+    expect(getDbBootState()).toBe('READY')
+    expect(startServices).toHaveBeenCalledTimes(1)
+
+    const queryFileStates = async () =>
+      (
+        await getDatabase().pg.query<{ rel_path: string; status: string; delete_state: number; root_path: string }>(
+          `SELECT f.rel_path, f.status, f.delete_state, r.path AS root_path
+           FROM image_file f
+           JOIN library_root r ON r.id = f.root_id
+           ORDER BY f.rel_path`
+        )
+      ).rows
+
+    expect(await queryFileStates()).toEqual([
+      { rel_path: 'a1.png', status: 'NORMAL', delete_state: 0, root_path: sourceA },
+      { rel_path: 'a2.png', status: 'MISSING', delete_state: 0, root_path: sourceA },
+      { rel_path: 'b1.png', status: 'MISSING', delete_state: 0, root_path: sourceB }
+    ])
+
+    const activeImages = (await getDatabase().pg.query<{ content_hash: string }>('SELECT content_hash FROM image WHERE delete_state = 0')).rows
+    expect(activeImages).toHaveLength(3)
+    for (const { content_hash } of activeImages) {
+      expect(existsSync(join(thumbs, `${content_hash}.webp`))).toBe(true)
+    }
+
+    // 再次全库扫描：保留 NORMAL，且不会把已标 MISSING 的记录逻辑删除
+    startScan(null)
+    await whenScanIdle()
+    expect(await queryFileStates()).toEqual([
+      { rel_path: 'a1.png', status: 'NORMAL', delete_state: 0, root_path: sourceA },
+      { rel_path: 'a2.png', status: 'MISSING', delete_state: 0, root_path: sourceA },
+      { rel_path: 'b1.png', status: 'MISSING', delete_state: 0, root_path: sourceB }
+    ])
+
+    // 若把缺失原图放回原处，reconcileRestoredFiles 与扫描均能将其恢复为 NORMAL
+    await sharp({ create: { width: 16, height: 16, channels: 3, background: '#C25B85' } }).png().toFile(join(sourceA, 'a2.png'))
+    const reconciled = await reconcileRestoredFiles()
+    expect(reconciled).toEqual({ checked: 3, missing: 1 })
+    expect(await queryFileStates()).toEqual([
+      { rel_path: 'a1.png', status: 'NORMAL', delete_state: 0, root_path: sourceA },
+      { rel_path: 'a2.png', status: 'NORMAL', delete_state: 0, root_path: sourceA },
+      { rel_path: 'b1.png', status: 'MISSING', delete_state: 0, root_path: sourceB }
+    ])
+    startScan(rootA.id)
+    await whenScanIdle()
+    expect(await queryFileStates()).toEqual([
+      { rel_path: 'a1.png', status: 'NORMAL', delete_state: 0, root_path: sourceA },
+      { rel_path: 'a2.png', status: 'NORMAL', delete_state: 0, root_path: sourceA },
+      { rel_path: 'b1.png', status: 'MISSING', delete_state: 0, root_path: sourceB }
+    ])
   })
 })
