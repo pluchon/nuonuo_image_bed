@@ -84,7 +84,7 @@
     font-variant-numeric: tabular-nums;
   }
 
-  // 浮层卡片：磨砂层落在 ::before，绝不给父容器加 backdrop-filter 或 isolation
+  // 叶子浮层直接持有磨砂与底色：避免 Transition opacity<1 时形成 Backdrop Root 阻断 ::before 采样
   &__card {
     position: absolute;
     z-index: 30;
@@ -98,21 +98,12 @@
     gap: 10px;
     padding: 12px 14px;
     border-radius: 18px;
+    background: var(--look-pop-bg);
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    border: 1px solid var(--look-edge);
     box-shadow: 0 24px 48px -24px rgba(var(--sh), 0.65);
     color: var(--c-i-3B3047);
-
-    &::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      border-radius: inherit;
-      pointer-events: none;
-      background: var(--look-pop-bg);
-      backdrop-filter: var(--look-pop-blur);
-      -webkit-backdrop-filter: var(--look-pop-blur);
-      border: 1px solid var(--look-edge);
-    }
   }
 
   &__caret {

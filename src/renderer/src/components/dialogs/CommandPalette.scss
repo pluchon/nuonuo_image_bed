@@ -18,21 +18,12 @@
     display: flex;
     flex-direction: column;
     border-radius: 20px;
+    background: var(--look-pop-bg);
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    border: 1px solid var(--look-edge);
     box-shadow: var(--look-pop-shadow);
     overflow: hidden;
-
-    &::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      border-radius: inherit;
-      pointer-events: none;
-      background: var(--look-pop-bg);
-      backdrop-filter: var(--look-pop-blur);
-      -webkit-backdrop-filter: var(--look-pop-blur);
-      border: 1px solid var(--look-edge);
-    }
   }
 
   &__search {

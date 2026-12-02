@@ -148,20 +148,11 @@
     box-sizing: border-box;
     padding: 6px;
     border-radius: 16px;
+    background: var(--look-pop-bg);
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    border: 1px solid var(--look-edge);
     box-shadow: var(--look-pop-shadow);
-
-    &::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      border-radius: inherit;
-      pointer-events: none;
-      background: var(--look-pop-bg);
-      backdrop-filter: var(--look-pop-blur);
-      -webkit-backdrop-filter: var(--look-pop-blur);
-      border: 1px solid var(--look-edge);
-    }
   }
 
   &__kbd {

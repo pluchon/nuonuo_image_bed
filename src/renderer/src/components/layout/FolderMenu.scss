@@ -4,6 +4,39 @@
   inset: 0;
   z-index: 80;
 
+  &.nn-pop-enter-active,
+  &.nn-pop-leave-active {
+    transition: none;
+  }
+
+  &.nn-pop-enter-from,
+  &.nn-pop-leave-to {
+    opacity: 1;
+    translate: none;
+    scale: none;
+  }
+
+  &.nn-pop-enter-active &__box {
+    transition:
+      opacity 0.16s ease,
+      translate 0.2s cubic-bezier(0.2, 0.9, 0.3, 1),
+      scale 0.2s cubic-bezier(0.2, 0.9, 0.3, 1);
+  }
+
+  &.nn-pop-leave-active &__box {
+    transition:
+      opacity 0.12s ease,
+      translate 0.12s ease,
+      scale 0.12s ease;
+  }
+
+  &.nn-pop-enter-from &__box,
+  &.nn-pop-leave-to &__box {
+    opacity: 0;
+    translate: 0 -4px;
+    scale: 0.98;
+  }
+
   &__box {
     position: absolute;
     z-index: 1;
@@ -11,20 +44,11 @@
     padding: 6px;
     box-sizing: border-box;
     border-radius: 12px;
+    background: var(--look-pop-bg);
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    border: 1px solid var(--look-edge);
     box-shadow: var(--look-pop-shadow);
-
-    &::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      border-radius: inherit;
-      pointer-events: none;
-      background: var(--look-pop-bg);
-      backdrop-filter: var(--look-pop-blur);
-      -webkit-backdrop-filter: var(--look-pop-blur);
-      border: 1px solid var(--look-edge);
-    }
   }
 
   &__arrow {
@@ -35,8 +59,6 @@
     height: 10px;
     box-sizing: border-box;
     background: var(--look-pop-caret-bg);
-    backdrop-filter: var(--look-pop-blur);
-    -webkit-backdrop-filter: var(--look-pop-blur);
     border-left: 1px solid var(--look-edge);
     border-top: 1px solid var(--look-edge);
     clip-path: polygon(0 0, 100% 0, 0 100%);

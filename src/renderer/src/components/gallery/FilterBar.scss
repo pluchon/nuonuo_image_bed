@@ -113,21 +113,12 @@
     padding: 8px;
     box-sizing: border-box;
     border-radius: 14px;
+    background: var(--look-pop-bg);
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    border: 1px solid var(--look-edge);
     box-shadow: var(--look-pop-shadow);
     transform: translateX(var(--pop-shift, 0px));
-
-    &::before {
-      content: '';
-      position: absolute;
-      inset: 0;
-      z-index: -1;
-      border-radius: inherit;
-      pointer-events: none;
-      background: var(--look-pop-bg);
-      backdrop-filter: var(--look-pop-blur);
-      -webkit-backdrop-filter: var(--look-pop-blur);
-      border: 1px solid var(--look-edge);
-    }
 
     &--sort {
       width: 180px;
@@ -366,8 +357,6 @@
     height: 10px;
     margin-left: -5px;
     background: var(--look-pop-caret-bg);
-    backdrop-filter: var(--look-pop-blur);
-    -webkit-backdrop-filter: var(--look-pop-blur);
     border-left: 1px solid var(--look-edge);
     border-top: 1px solid var(--look-edge);
     clip-path: polygon(0 0, 100% 0, 0 100%);
