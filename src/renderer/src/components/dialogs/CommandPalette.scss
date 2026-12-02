@@ -10,18 +10,29 @@
   background: rgba(var(--sh), 0.14);
 
   &__panel {
+    position: relative;
+    z-index: 1;
     width: min(520px, calc(100vw - 32px));
     max-height: min(440px, calc(100vh - 160px));
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
     border-radius: 20px;
-    background: var(--look-pop-bg);
-    backdrop-filter: var(--look-pop-blur);
-    -webkit-backdrop-filter: var(--look-pop-blur);
-    border: 1px solid var(--look-edge);
-    box-shadow: var(--ai-menu-shadow);
+    box-shadow: var(--look-pop-shadow);
     overflow: hidden;
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      pointer-events: none;
+      background: var(--look-pop-bg);
+      backdrop-filter: var(--look-pop-blur);
+      -webkit-backdrop-filter: var(--look-pop-blur);
+      border: 1px solid var(--look-edge);
+    }
   }
 
   &__search {
@@ -31,7 +42,7 @@
     gap: 10px;
     height: 48px;
     padding: 0 16px;
-    border-bottom: 1px solid var(--look-edge);
+    border-bottom: 1px solid var(--look-rule);
     color: var(--a);
 
     svg {

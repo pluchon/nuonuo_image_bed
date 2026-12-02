@@ -188,10 +188,10 @@ function lookVars(accent: string, isDark: boolean, look: GlassLook, backdrop: Ba
   const clr = look.panelClarity / 100
   const paneA = Math.max(0.06, 1 - clr * 1.15)
   const fieldA = Math.max(0.3, 1 - clr * 0.85)
-  const popA = Math.max(0.18, 1 - clr * 0.92)
-  const popCaretA = Math.max(0.26, Math.min(1, 1 - clr * 0.85))
+  const popA = Math.max(0.56, 1 - clr * 0.48)
+  const popCaretA = Math.max(0.62, Math.min(1, 1 - clr * 0.42))
   const blur = look.glass ? `blur(${look.glassBlur}px) saturate(1.5)` : 'none'
-  const popBlur = `blur(${look.glass ? Math.max(12, look.glassBlur) : 12}px) saturate(1.5)`
+  const popBlur = `blur(${look.glass ? Math.max(16, look.glassBlur) : 16}px) saturate(1.45)`
   return {
     '--look-pane-bg': glassOf(paneA),
     '--look-card-bg': glassOf(paneA),
@@ -202,6 +202,12 @@ function lookVars(accent: string, isDark: boolean, look: GlassLook, backdrop: Ba
     '--look-foot-bg': glassOf(paneA * 0.7),
     '--look-pop-bg': glassOf(popA),
     '--look-pop-caret-bg': glassOf(popCaretA),
+    '--look-pop-shadow': isDark
+      ? '0 20px 44px -18px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.08) inset'
+      : '0 18px 40px -20px rgba(var(--sh), 0.36), 0 1px 0 rgba(255, 255, 255, 0.65) inset',
+    '--look-chip-surface': isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.46)',
+    '--look-chip-hover': isDark ? 'rgba(255, 255, 255, 0.12)' : tint(accent, 0.11),
+    '--look-chip-border': isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(59, 48, 71, 0.14)',
     '--look-blur': blur,
     '--look-pop-blur': popBlur,
     '--look-edge': hasBg ? (isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(59, 48, 71, 0.14)') : tint(accent, 0.16),

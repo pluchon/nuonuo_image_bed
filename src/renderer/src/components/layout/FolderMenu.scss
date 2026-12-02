@@ -6,15 +6,25 @@
 
   &__box {
     position: absolute;
+    z-index: 1;
     width: 184px;
     padding: 6px;
     box-sizing: border-box;
     border-radius: 12px;
-    background: var(--look-pop-bg);
-    backdrop-filter: var(--look-pop-blur);
-    -webkit-backdrop-filter: var(--look-pop-blur);
-    border: 1px solid var(--a-line);
-    box-shadow: 0 10px 28px rgba(var(--sh), 0.16);
+    box-shadow: var(--look-pop-shadow);
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      pointer-events: none;
+      background: var(--look-pop-bg);
+      backdrop-filter: var(--look-pop-blur);
+      -webkit-backdrop-filter: var(--look-pop-blur);
+      border: 1px solid var(--look-edge);
+    }
   }
 
   &__arrow {
@@ -27,10 +37,11 @@
     background: var(--look-pop-caret-bg);
     backdrop-filter: var(--look-pop-blur);
     -webkit-backdrop-filter: var(--look-pop-blur);
-    border-left: 1px solid var(--a-line);
-    border-top: 1px solid var(--a-line);
+    border-left: 1px solid var(--look-edge);
+    border-top: 1px solid var(--look-edge);
     clip-path: polygon(0 0, 100% 0, 0 100%);
     transform: rotate(45deg);
+    pointer-events: none;
   }
 
   &__item {
@@ -70,6 +81,6 @@
   &__sep {
     height: 1px;
     margin: 4px 6px;
-    background: var(--c-b-EEE8F7);
+    background: var(--look-rule);
   }
 }
