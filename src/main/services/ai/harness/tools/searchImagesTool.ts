@@ -1,4 +1,4 @@
-import { COLOR_BUCKETS, COLOR_BUCKET_META, type ColorBucket } from '@shared/api'
+import { COLOR_BUCKET_META, type ColorBucket } from '@shared/api'
 import { EMBEDDING_CONFIG } from '../../../../config/cloudConfig'
 import { findTagNamesOf, hasSearchableImage } from '../../../../repositories/aiSearchRepository'
 import { itemsOfImages } from '../../../galleryService'
@@ -6,10 +6,11 @@ import { contrastDescriptions, semanticVector } from '../../embeddingService'
 import type { DictTag } from '../../localRouter'
 import { emptyScopeText, ordinaryCardCaption, runSearch, specFromArgs } from '../../search/hybridSearch'
 import { defineTool, isToolError, parseToolJson, truncateLabel } from '../toolRegistry'
+import { SEARCH_IMAGES_SCHEMA } from '../toolSchemas'
 
 const BRIEF_MAX = 8
 const CLOSEST_TAGS_MAX = 6
-const NO_MATCH_HINT = '没有直接命中的图，可以看看这些相近标签，或换个说法再试；如果还是 0 张，就用诺诺熟人拌嘴的大白话直接告诉用户，别用舞台腔。'
+const NO_MATCH_HINT = '没有直接命中的图，可以看看这些相近标签或换个说法再搜一次；如果还是 0 张，就用诺诺熟人大白话直接告诉用户，不编造也不擅自扩大范围。'
 
 const ORIENTATION_LABEL: Record<string, string> = {
   portrait: '竖图',
@@ -179,8 +180,7 @@ function findClosestTags(
 }
 
 export const searchImagesTool = defineTool({
-  name: 'search_images',
-  description: '在本地图库里找图。范围和是否包含 R-18 由软件按用户的选择决定，不用你传。返回总数和前几张的编号、名字、标签。',
+  ...SEARCH_IMAGES_SCHEMA,
   sideEffect: 'read',
   formatStart: formatSearchStart,
   formatDone(args, result) {
@@ -191,70 +191,6 @@ export const searchImagesTool = defineTool({
     if (parsed?.allAlreadyShown === true) return `${start} · 暂无新图`
     if (typeof parsed?.total === 'number') return `${start} · ${parsed.total} 张`
     return start
-  },
-  parameters: {
-    type: 'object',
-    required: ['contrast'],
-    // 兼容部分检索省略 contrast 的调用，缺失时由执行逻辑触发 awaitingContrast 补问或纯本地筛选
-    runtimeRequired: [],
-    properties: {
-      character: { type: 'string', description: '角色名' },
-      work: { type: 'string', description: '作品名（游戏、动画、漫画等）' },
-      place: { type: 'string', description: '地点' },
-      tags: { type: 'array', items: { type: 'string' }, description: '其他标签，如主题、风格' },
-      keywordGroups: {
-        type: 'array',
-        items: { type: 'array', items: { type: 'string' } },
-        description: '每一组都是必须满足的画面特征，组内只填写意思相同的表述'
-      },
-      visualInclude: {
-        type: 'array',
-        maxItems: 8,
-        items: { type: 'string' },
-        description: '可选。需要画面中必须具备的英文 Danbooru 视觉特征标签，如 ["blue_hair","1girl"]、["cat_ears"]、["glasses"]'
-      },
-      visualExclude: {
-        type: 'array',
-        maxItems: 8,
-        items: { type: 'string' },
-        description: '可选。需要从画面中排除的英文 Danbooru 视觉特征标签，如 ["fox_ears"]、["headphones"]'
-      },
-      orientation: { type: 'string', enum: ['portrait', 'landscape', 'square'], description: '竖图、横图、方图' },
-      recent: { type: 'boolean', description: '只要最近 30 天导入的' },
-      onlyR18: {
-        type: 'boolean',
-        description: '可选。仅在用户已开启“包含 R-18”且明确只想看 R-18 图片时设为 true；未开启“包含 R-18”时严禁设为 true。'
-      },
-      browseScope: { type: 'boolean', description: '用户已选定某个类目录并想直接列出或浏览其中图片时设为 true。' },
-      excludeShown: {
-        type: 'boolean',
-        description: '当用户说“还有其他的吗”“换几张”“看过了”“再找别的”等想看没展示过的图时设为 true，自动排除本段对话已经展示过的图片。'
-      },
-      excludeIds: {
-        type: 'array',
-        items: { type: 'integer' },
-        maxItems: 50,
-        description: '要额外排除的图片编号。'
-      },
-      answerFromResults: { type: 'boolean', description: '用户明确要求根据检索结果比较、解读或按指定格式回答时设为 true。只找图时省略。' },
-      onMatch: {
-        type: 'string',
-        description: '可选。确实找到图时随卡片说的一句自然口语短句（像熟人拌嘴/小恶魔损两句，别用“本小姐”或舞台腔）。不要提前描述图片、统计数量或复述条件。'
-      },
-      semantic: { type: 'string', description: '一句话的画面描述，按画面相似度再找一路' },
-      contrast: {
-        type: 'array',
-        maxItems: 2,
-        items: { type: 'string' },
-        description: '提供 semantic 时必填一至两个反例。优先同一类别内最易混淆的特征，不可重复正例或给出相距很远的场景。没有画面描述时填 []。'
-      },
-      colors: {
-        type: 'array',
-        maxItems: 3,
-        items: { type: 'string', enum: [...COLOR_BUCKETS] },
-        description: '可选，画面主色调色桶筛选'
-      }
-    }
   },
   async execute(rawArgs, env, state) {
     const pending = state.awaitingContrast
@@ -367,11 +303,14 @@ export const searchImagesTool = defineTool({
         ...(env.includeR18 ? { r18Total: outcome.imageIds.length - outcome.ordinaryIds.length } : {}),
         alreadyShownCount,
         allAlreadyShown,
+        ...(allAlreadyShown
+          ? { hint: '符合条件的图前面都展示过了，用诺诺自然大白话如实告诉用户暂时没有其他新图，不编造也不硬凑。' }
+          : {}),
         ...(scopeEmpty
           ? {
               scopeEmpty: true,
               scopeReason,
-              hint: '当前可检索范围为空（还没有已确认标签的可用图片），不必反复换词重搜；直接用诺诺熟人斗嘴般的自然口语告诉用户原因并轻快提醒就行，别用舞台腔。'
+              hint: '当前可检索范围为空（还没有已确认标签的可用图片），不必反复换词重搜；直接用诺诺熟人斗嘴般的自然口语告诉用户原因并轻快提醒就行。'
             }
           : {}),
         ...(closestTags.length > 0 ? { closestTags, hint: NO_MATCH_HINT } : {})

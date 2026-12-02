@@ -6,15 +6,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { closeDatabase, getDatabase, openDatabase } from '../../src/main/db/client'
 import { bumpLibraryVersion, getCachedDictionary, setCachedDictionary } from '../../src/main/common/readCache'
 import { CHAT_SAMPLING, EMBEDDING_CONFIG } from '../../src/main/config/cloudConfig'
-import { PERSONA_FEW_SHOT_MESSAGES } from '../../src/main/services/ai/assistantPrompt'
+import { PROFILE_CATEGORY_PREVIEW_MAX, PROFILE_VOCAB_PREVIEW_MAX } from '../../src/main/config/runtimePolicy'
+import { ASSISTANT_RULES, PERSONA_FEW_SHOT_MESSAGES } from '../../src/main/services/ai/assistantPrompt'
 import { configureEmbedding } from '../../src/main/services/ai/embeddingService'
 import { microcompactTail } from '../../src/main/services/ai/harness/context'
 import { runAgentLoop } from '../../src/main/services/ai/harness/harness'
 import type { HarnessHook } from '../../src/main/services/ai/harness/hooks'
-import { buildPersonaCue, detectPersonaStance, isPureBanter } from '../../src/main/services/ai/harness/personaState'
+import { buildPersonaCue } from '../../src/main/services/ai/harness/personaState'
 import { ACTION_ICON, actionIconPath, splitActionSummary, visibleTimelineBlocks } from '../../src/renderer/src/utils/actionDisplay'
 import { defineTool, dispatchTool, validateToolArgs } from '../../src/main/services/ai/harness/toolRegistry'
 import { ASSISTANT_TOOL_MAP, ASSISTANT_TOOLS } from '../../src/main/services/ai/harness/tools'
+import { ASSISTANT_TOOLS as SCHEMA_ASSISTANT_TOOLS } from '../../src/main/services/ai/harness/toolSchemas'
 import { createInitialHarnessState, reduceToolOutcome } from '../../src/main/services/ai/harness/types'
 import { evaluateVisualTags, normalizeVisualTags } from '../../src/main/services/ai/search/visualMatcher'
 
@@ -639,7 +641,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     ])
   })
 
-  it('保留诺诺自然口吻历史并注入第④层动态 [情景] 提示（防重复喵与中断衔接），同时保持前缀完全一致', async () => {
+  it('保留诺诺自然口吻历史并注入第④层客观 [情景] 提示（中断衔接，不含机械避重注），同时保持前缀完全一致', async () => {
     const { pg } = getDatabase()
     script.push(
       { tool_calls: [{ id: 'v1', type: 'function', function: { name: 'search_images', arguments: JSON.stringify({ tags: ['插画'], contrast: [] }) } }] },
@@ -683,10 +685,10 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(historyStr).not.toContain('（本轮查询了图库。）')
     expect(historyStr).toContain('[软件记录] 上轮对话被主人半途打断；已执行：检索图库：猫 · 0 张')
 
-    // 第④层以 <context> 注入动态避重与中断衔接提示，且第①②层系统前缀保持字节一致
+    // 第④层以 <context> 注入纯净客观事实与中断衔接提示（无机械审词避重注），且第①②层系统前缀保持字节一致
     const tailUser = String(latestMsgs.at(-1)?.content ?? '')
     expect(tailUser).toContain('<context>')
-    expect(tailUser).toContain('[表达避重] 最近两轮刚用过“喵”或颜文字')
+    expect(tailUser).not.toContain('[表达避重]')
     expect(tailUser).toContain('[情景] 上一轮在半途被主人打断')
     expect(JSON.stringify(latestMsgs[0])).toBe(JSON.stringify(calls[0].messages[0]))
   })
@@ -780,21 +782,14 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     }
   })
 
-  it('reply_with_followup 静默提交回答且不产生重复叙事段落或过程步骤行', async () => {
+  it('移除 reply_with_followup 后走原生流式正文输出，且工具 Schema 单源一致', async () => {
+    expect(ASSISTANT_TOOL_MAP.has('reply_with_followup')).toBe(false)
+    expect(ASSISTANT_TOOLS).toEqual(SCHEMA_ASSISTANT_TOOLS)
+    expect(PERSONA_FEW_SHOT_MESSAGES).toHaveLength(8)
+    expect(ASSISTANT_RULES.length).toBeLessThan(1200)
+
     const story = '从前有一只住在钟楼顶层的小白猫，每天帮月亮擦拭微光。'
-    script.push({
-      content: story,
-      tool_calls: [
-        {
-          id: 'rf1',
-          type: 'function',
-          function: {
-            name: 'reply_with_followup',
-            arguments: JSON.stringify({ answer: story, suggestion: '换一个温暖一点的结局' })
-          }
-        }
-      ]
-    })
+    script.push({ content: story })
 
     const q = await ask({ conversationId: null, text: '讲个睡前小故事', scope: null, includeR18: false })
     const events: Array<{ kind: string; tool?: string; text?: string }> = []
@@ -802,6 +797,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
 
     expect(reply.text).toBe(story)
     expect(reply.blocks ?? []).toEqual([])
+    expect(events.filter((e) => e.kind === 'delta').map((e) => e.text).join('')).toBe(story)
     expect(events.some((e) => e.kind === 'narration_commit')).toBe(false)
     expect(events.some((e) => e.kind === 'action_start' || e.kind === 'action_end')).toBe(false)
   })
@@ -1083,23 +1079,22 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(getCachedDictionary(true, { bypassVitest: true })).toBeUndefined()
   })
 
-  it('在 search_images 之后误调静默工具 reply_with_followup 被拦截时不推送也不保存内部工具步骤，且 actionDisplay 正确映射图标与尾标', async () => {
-    const streamed: Array<{ kind: string; tool?: string }> = []
+  it('未知工具调用（如旧版 reply_with_followup）被拒绝并回传错误，且 actionDisplay 兼容过滤历史步骤并映射图标与尾标', async () => {
     script.push(
       {
         tool_calls: [{ id: 's-ok', type: 'function', function: { name: 'search_images', arguments: JSON.stringify({ tags: ['热注入基础'], contrast: [] }) } }]
       },
       {
-        tool_calls: [{ id: 'rwf-blocked', type: 'function', function: { name: 'reply_with_followup', arguments: JSON.stringify({ answer: 'hi', suggestion: 'next' }) } }]
+        tool_calls: [{ id: 'rwf-unknown', type: 'function', function: { name: 'reply_with_followup', arguments: JSON.stringify({ answer: 'hi', suggestion: 'next' }) } }]
       },
       { content: '好呀，图片我已经帮你翻出来啦~' }
     )
 
     const q = await ask({ conversationId: null, text: '找热注入基础的图', scope: { kind: 'organized' }, includeR18: false })
-    const reply = await answer(q.conversation.id, undefined, (ev) => streamed.push({ kind: ev.kind, tool: ev.tool }))
+    const reply = await answer(q.conversation.id)
 
-    expect(streamed.some((e) => e.tool === 'reply_with_followup')).toBe(false)
-    expect(reply.blocks?.some((b) => b.type === 'action' && b.tool === 'reply_with_followup')).toBe(false)
+    const step2Tools = (calls.at(-1)!.messages as Array<{ role: string; content: string }>).filter((m) => m.role === 'tool')
+    expect(step2Tools.some((m) => m.content.includes('没有 reply_with_followup 这个工具'))).toBe(true)
     expect(reply.text).toBe('好呀，图片我已经帮你翻出来啦~')
 
     expect(actionIconPath('get_image')).toBe(ACTION_ICON.eye)
@@ -1206,41 +1201,13 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(reply.text).not.toContain('#99984')
   })
 
-  it('动态角色心境状态机能识别 5 种语境与纯斗嘴反回拉，节流口癖复读，并在第④层注入首轮边界而不破坏缓存前缀', async () => {
-    expect(detectPersonaStance('最喜欢你了')).toBe('flustered')
-    expect(detectPersonaStance('今天加班好累呀')).toBe('gentle')
-    expect(detectPersonaStance('杂鱼')).toBe('pouting')
-    expect(detectPersonaStance('臭杂鱼')).toBe('pouting')
-    expect(detectPersonaStance('小鬼别太嚣张了')).toBe('pouting')
-    expect(detectPersonaStance('帮我写一段 TypeScript 代码')).toBe('focused')
-    expect(detectPersonaStance('帮我找几张可爱猫娘图')).toBe('teasing')
+  it('第④层 <context> 仅注入纯净客观事实，零情绪导演注与审词指令，且标签轮廓渐进披露受上限控制', async () => {
+    expect(buildPersonaCue()).toBe('')
+    expect(buildPersonaCue({ turnCount: 3, compacted: false })).toBe('')
+    expect(buildPersonaCue({ turnCount: 6 })).toContain('[诺诺锚点]')
+    expect(buildPersonaCue({ compacted: true })).toContain('[诺诺锚点]')
 
-    expect(isPureBanter('臭杂鱼')).toBe(true)
-    expect(isPureBanter('看你今天挺精神的')).toBe(true)
-    expect(isPureBanter('你为什么这么可爱')).toBe(true)
-    expect(isPureBanter('帮我找几张猫娘图')).toBe(false)
-    expect(isPureBanter('帮我找图')).toBe(false)
-    expect(isPureBanter('找猫娘')).toBe(false)
-    expect(isPureBanter('看看图库')).toBe(false)
-    expect(isPureBanter('查一下')).toBe(false)
-    expect(isPureBanter('写代码')).toBe(false)
-
-    const banterCue = buildPersonaCue('臭杂鱼')
-    expect(banterCue).toContain('互损斗嘴')
-    expect(banterCue).toContain('[反回拉]')
-
-    const flusteredCue = buildPersonaCue('最喜欢你了', [
-      '哼，杂鱼连这点都要我找，勉强给你看看喵～',
-      '杂鱼真是拿你没办法，喏 ฅ^•ﻌ•^ฅ'
-    ])
-    expect(flusteredCue).toContain('被直球戳中')
-    expect(flusteredCue).toContain('杂鱼')
-    expect(flusteredCue).toContain('纯文字自然收尾')
-
-    const openCue = buildPersonaCue('还有吗', ['啊？你才刚说完嘛'])
-    expect(openCue).toContain('啊？')
-
-    // 验证实际对话流中：首轮带 [新对话开场]、次轮省略；不同心境只改第④层 <context>，第①②层与少样本前缀字节完全不变，且无中置 system
+    // 1. 首轮带 [新对话开场]、次轮省略；两轮前缀（第①②层与少样本）字节完全一致，且不含情绪导演注或避重命令
     script.push({ content: '啊？你别突然来这套行不行，真的，耳朵都要热了' }, { content: '行吧，累了就先歇着，别硬扛。' })
     const q = await ask({ conversationId: null, text: '最喜欢你了', scope: null, includeR18: false })
     await answer(q.conversation.id)
@@ -1251,7 +1218,9 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     const firstTail = String(firstMsgs.at(-1)?.content ?? '')
     expect(firstTail).toContain('<context>')
     expect(firstTail).toContain('[新对话开场]')
-    expect(firstTail).toContain('被直球戳中')
+    expect(firstTail).not.toContain('[角色状态：')
+    expect(firstTail).not.toContain('[表达避重]')
+    expect(firstTail).not.toContain('[反回拉]')
 
     await ask({ conversationId: q.conversation.id, text: '今天好累呀', scope: null, includeR18: false })
     await answer(q.conversation.id)
@@ -1261,15 +1230,60 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     const secondTail = String(secondMsgs.at(-1)?.content ?? '')
     expect(secondTail).toContain('<context>')
     expect(secondTail).not.toContain('[新对话开场]')
-    expect(secondTail).toContain('嘴硬心软')
+    expect(secondTail).not.toContain('[角色状态：')
+    expect(secondTail).not.toContain('[表达避重]')
+
+    // 2. 标签词表轮廓渐进披露：大库时前缀仅带高频轮廓（≤ PROFILE_VOCAB_PREVIEW_MAX，每类 ≤ PROFILE_CATEGORY_PREVIEW_MAX），且轮间不因全库标签未展示而误触发增量注入
+    const { pg } = getDatabase()
+    const tagValues = Array.from({ length: 45 }, (_, i) => `('轮廓标签${String(i + 1).padStart(2, '0')}', ${(i % 4) + 1})`).join(',')
+    await pg.exec(`INSERT INTO tag (name, category_id) VALUES ${tagValues} ON CONFLICT DO NOTHING`)
+    await pg.exec(`
+      INSERT INTO image_tag (image_id, tag_id, source, status)
+      SELECT (SELECT id FROM image WHERE content_hash = 'merge-a' LIMIT 1), id, 'MANUAL', 'ACCEPTED'
+      FROM tag WHERE name LIKE '轮廓标签%'
+      ON CONFLICT DO NOTHING
+    `)
+    bumpLibraryVersion()
+
+    try {
+      script.push({ content: '好呀，聊天随便聊。' }, { content: '继续聊。' })
+      const qLarge = await ask({ conversationId: null, text: '今天天气不错', scope: null, includeR18: false })
+      await answer(qLarge.conversation.id)
+      const sysText = String((calls.at(-1)!.messages[0] as { content: Array<{ text: string }> }).content[0].text)
+      expect(sysText).toContain('图库高频标签轮廓')
+      expect(sysText).toContain('list_tags')
+      const previewSection = sysText.split('## 图库高频标签轮廓')[1] ?? ''
+      const bulletLines = previewSection.split('\n').filter((l) => l.startsWith('- '))
+      const previewCount = bulletLines.reduce((sum, line) => {
+        const rhs = line.split('：')[1] ?? ''
+        return sum + (rhs && !rhs.startsWith('（') ? rhs.split('、').length : 0)
+      }, 0)
+      expect(previewCount).toBeLessThanOrEqual(PROFILE_VOCAB_PREVIEW_MAX)
+      for (const line of bulletLines) {
+        const rhs = line.split('：')[1] ?? ''
+        if (rhs && !rhs.startsWith('（')) {
+          expect(rhs.split('、').length).toBeLessThanOrEqual(PROFILE_CATEGORY_PREVIEW_MAX)
+        }
+      }
+
+      await ask({ conversationId: qLarge.conversation.id, text: '再聊聊别的', scope: null, includeR18: false })
+      await answer(qLarge.conversation.id)
+      const nextTurnTail = String((calls.at(-1)!.messages.at(-1) as { content?: unknown } | undefined)?.content ?? '')
+      expect(nextTurnTail).not.toContain('[图库最新变更]')
+    } finally {
+      await pg.exec(`
+        DELETE FROM image_tag WHERE tag_id IN (SELECT id FROM tag WHERE name LIKE '轮廓标签%');
+        DELETE FROM tag WHERE name LIKE '轮廓标签%';
+      `)
+      bumpLibraryVersion()
+    }
   })
 
   it('web_search 走 Qwen 过滤摘要且使用地球 SVG 图标；分片 <think> 与中途思考泄露触发 clear_stream', async () => {
     expect(actionIconPath('web_search')).toBe(ACTION_ICON.globe)
-    expect(isPureBanter('联网查一下今天有什么新闻')).toBe(false)
 
-    const anchorCue = buildPersonaCue('说！这个是不是你', [], { turnCount: 7, compacted: true })
-    expect(anchorCue).toContain('[诺诺核心锚点]')
+    const anchorCue = buildPersonaCue({ turnCount: 7, compacted: true })
+    expect(anchorCue).toContain('[诺诺锚点]')
     expect(anchorCue).toContain('白发紫瞳')
 
     // 1. web_search 工具动作块 + 地球图标归属
@@ -1545,8 +1559,8 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     }
   })
 
-  it('双轨采样按心境与纠偏分轨透传，且 Hooks 管线与 terminatesTurn 声明式早停协同工作', async () => {
-    // 1. 双轨采样：日常闲聊用 conversational，认真办事与纠偏思考步用 focused
+  it('结构驱动双轨采样：默认自由对话用 conversational，仅纠偏步或 requiredTool 切 focused，且 Hooks 与 terminatesTurn 协同工作', async () => {
+    // 1. 结构驱动采样：写代码/日常聊天均默认使用高自然度 conversational 采样，不靠情绪正则锁死低温；仅纠偏步或 requiredTool 切 focused
     script.push(
       { content: '哈？你今天嘴怎么这么甜' },
       { content: '```ts\nconst x = 1\n```' },
@@ -1557,16 +1571,16 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     await answer(qCasual.conversation.id)
     expect(calls.at(-1)).toMatchObject(CHAT_SAMPLING.conversational)
 
-    const qFocused = await ask({ conversationId: null, text: '帮我写一段 TypeScript 代码', scope: null, includeR18: false })
-    await answer(qFocused.conversation.id)
-    expect(calls.at(-1)).toMatchObject(CHAT_SAMPLING.focused)
+    const qCode = await ask({ conversationId: null, text: '帮我写一段 TypeScript 代码', scope: null, includeR18: false })
+    await answer(qCode.conversation.id)
+    expect(calls.at(-1)).toMatchObject(CHAT_SAMPLING.conversational)
 
     const qRepair = await ask({ conversationId: null, text: '找粉发猫耳图', scope: null, includeR18: false })
     await answer(qRepair.conversation.id)
     expect(calls.at(-2)).toMatchObject(CHAT_SAMPLING.conversational)
     expect(calls.at(-1)).toMatchObject({ ...CHAT_SAMPLING.focused, enableThinking: true })
 
-    // 2. 工具声明式早停：exclude_image / reply_with_followup / search_similar_image
+    // 2. 工具声明式早停：exclude_image
     expect(
       ASSISTANT_TOOL_MAP.get('exclude_image')?.terminatesTurn?.({
         type: 'exclusion',
@@ -1578,16 +1592,6 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
       text: '记住了，以后检索都不会再带上这张图。'
     })
     expect(ASSISTANT_TOOL_MAP.get('exclude_image')?.terminatesTurn?.({ type: 'none' })).toBeNull()
-    expect(
-      ASSISTANT_TOOL_MAP.get('reply_with_followup')?.terminatesTurn?.({
-        type: 'discussion',
-        text: '收工',
-        suggestion: '下一句'
-      })
-    ).toEqual({
-      text: '收工',
-      dedupNarration: true
-    })
 
     // 3. 自定义 HarnessHook 管线生命周期：beforeStep -> beforeToolCall -> afterToolCall -> onModelText
     const trace: string[] = []

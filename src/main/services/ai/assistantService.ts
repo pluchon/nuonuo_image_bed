@@ -514,9 +514,6 @@ export async function answer(
           ...(state.readLibraryMetadata || focusSignature ? { readLibraryMetadata: true } : {}),
           ...(focusSignature && !state.readLibraryMetadata && !outcome && !state.directoryProposal ? { focusSignature } : {}),
           ...(state.contextUsage ? { contextUsage: state.contextUsage } : {}),
-          ...(state.discussionReply?.suggestion && !state.readLibraryMetadata && !focusSignature && !fast.hasInputContext
-            ? { nextPrediction: state.discussionReply.suggestion }
-            : {}),
           memoryIds: state.memoryIds ?? []
         }
         if (outcome && !found && !allAlreadyShown && !(await hasSearchableImage(dirs, u.includeR18, includeOrganized))) {

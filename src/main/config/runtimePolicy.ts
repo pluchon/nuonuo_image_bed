@@ -86,3 +86,23 @@ export function setThumbCachePolicy(patch: Partial<ThumbCachePolicy>): void {
 export function resetThumbCachePolicy(): void {
   Object.assign(THUMB_CACHE_POLICY, DEFAULT_THUMB_CACHE_POLICY)
 }
+
+// 助手常驻前缀的标签轮廓上限：渐进披露，避免全库标签挤占纯聊天上下文
+export const PROFILE_VOCAB_PREVIEW_MAX = 30
+export const PROFILE_CATEGORY_PREVIEW_MAX = 8
+
+// 对话双轨采样预设：日常自由聊天用高自然度采样，仅结构化强制工具/纠偏步切克制收敛
+export const CHAT_SAMPLING = {
+  conversational: {
+    temperature: 0.82,
+    topP: 0.92,
+    presencePenalty: 0.35,
+    frequencyPenalty: 0.15
+  },
+  focused: {
+    temperature: 0.35,
+    topP: 0.9,
+    presencePenalty: 0.1,
+    frequencyPenalty: 0
+  }
+} as const

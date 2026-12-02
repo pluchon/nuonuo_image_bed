@@ -3,11 +3,11 @@ import { missingSearchVector } from '../../../../repositories/aiSearchRepository
 import type { MatchEvidence } from '../../searchFeedback'
 import { localReply, searchByImage } from '../../search/hybridSearch'
 import { defineTool, isToolError, parseToolJson } from '../toolRegistry'
+import { SEARCH_SIMILAR_IMAGE_SCHEMA } from '../toolSchemas'
 
 /** 按本轮上传的图片附件在本地图库检索画面相似的图片，与其余工具共用固定工具列表 */
 export const searchSimilarImageTool = defineTool({
-  name: 'search_similar_image',
-  description: '按用户本轮上传的图片附件在本地图库中查找画面相似的图片。仅在用户要求按上传的图片找相似图时调用。',
+  ...SEARCH_SIMILAR_IMAGE_SCHEMA,
   sideEffect: 'read',
   formatStart: () => '按图找相似',
   formatDone(_args, result) {
@@ -15,10 +15,6 @@ export const searchSimilarImageTool = defineTool({
     if (isToolError(parsed)) return '按图找相似 · 未执行'
     if (typeof parsed?.total === 'number') return `按图找相似 · ${parsed.total} 张`
     return '按图找相似'
-  },
-  parameters: {
-    type: 'object',
-    properties: {}
   },
   terminatesTurn(outcome) {
     if (outcome?.type !== 'search') return null

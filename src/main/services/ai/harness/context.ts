@@ -14,7 +14,6 @@ import { replyText, userText, type AssistantContent, type PreviousSearchState, t
 const MICROCOMPACT_TOOL_BYTES = 2048
 
 export interface TurnTailCues {
-  recentAssistantTexts?: string[]
   previousInterrupted?: boolean
   addedTags?: string[]
   includeOrganized?: boolean
@@ -143,7 +142,10 @@ export function buildTurnTail(
   if (cues?.isFirstTurn) {
     contextLines.push('[新对话开场] 以上示范仅用于定调口语节奏，下面才是用户刚发来的第一句真实消息，切勿把示范内容当成用户刚刚说过的话。')
   }
-  contextLines.push(buildPersonaCue(text, cues?.recentAssistantTexts ?? [], { compacted: cues?.compacted, turnCount: cues?.turnCount }))
+  const anchor = buildPersonaCue({ compacted: cues?.compacted, turnCount: cues?.turnCount })
+  if (anchor) {
+    contextLines.push(anchor)
+  }
   if (cues?.previousInterrupted) {
     contextLines.push('[情景] 上一轮在半途被主人打断，直接顺着新指示接上，不道歉，不重复刚才已经试过的同参数查询。')
   }

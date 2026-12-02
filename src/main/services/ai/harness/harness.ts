@@ -20,13 +20,12 @@ import {
   type HarnessHook,
   type ToolCallBlockDecision
 } from './hooks'
-import { detectPersonaStance } from './personaState'
+import { buildPersonaCue } from './personaState'
 import { createThinkingStreamFilter, isLeakedThinking, isPrematureSearchClaim, stripThinkTags } from './streamGuard'
 import { dispatchTool, isToolError, parseToolJson, type RegisteredTool, type ToolExecutionResult } from './toolRegistry'
 import { ASSISTANT_TOOL_MAP, ASSISTANT_TOOLS } from './tools'
 import {
   reduceToolOutcome,
-  replyText,
   userText,
   type AssistantContent,
   type HarnessState,
@@ -41,10 +40,6 @@ export type { StreamCallback }
 
 export function isCloudReady(): boolean {
   return !!readCloudCredentials().dashscopeApiKey
-}
-
-export function isConversationalSearch(text: string): boolean {
-  return /喜欢|爱了|好看|可爱|漂亮|不错|萌|绝了|太棒|还有|换|别的|其他|看过|诺诺/u.test(text)
 }
 
 function parseArgsObject(rawArgs: string): Record<string, unknown> {
@@ -160,7 +155,6 @@ export async function runAgentLoop(
   if (turnEnv.signal?.aborted) return { text: '', state: stateRef.current, interrupted: true }
 
   const assistantRows = history.filter((m) => m.role === 'ASSISTANT')
-  const recentAssistantTexts = assistantRows.slice(-4).map((m) => replyText(m.content as AssistantContent))
   const previousInterrupted = (assistantRows.at(-1)?.content as AssistantContent | undefined)?.interrupted === true
   let compactedContext = turns.some((t) => Boolean(t.summary))
   const tail: PromptMessage[] = buildTurnTail(
@@ -171,7 +165,6 @@ export async function runAgentLoop(
     memories.map((m) => `#${m.id} ${m.content}`),
     buildSessionState(turnEnv.shownImages),
     {
-      recentAssistantTexts,
       previousInterrupted,
       addedTags,
       includeOrganized: turnEnv.includeOrganized,
@@ -183,7 +176,6 @@ export async function runAgentLoop(
   )
   const fixedBytes =
     Buffer.byteLength(ASSISTANT_RULES + profile + JSON.stringify(PERSONA_FEW_SHOT_MESSAGES) + JSON.stringify(ASSISTANT_TOOLS)) + 1024
-  const stance = detectPersonaStance(u.text)
   const timeline = createTimeline(stateRef, onStream)
   const runTrackedAction = async (
     actionId: string,
@@ -230,7 +222,7 @@ export async function runAgentLoop(
     const streamed = Boolean(onStream && !hookCtx.disableStream)
     const streamFilter = createThinkingStreamFilter(streamed ? onStream : undefined)
     const enableThinking = step > 0 && previousStepNeedsRepair
-    const useFocusedSampling = stance === 'focused' || Boolean(hookCtx.requiredTool) || enableThinking
+    const useFocusedSampling = Boolean(hookCtx.requiredTool) || enableThinking
     const sampling = useFocusedSampling ? CHAT_SAMPLING.focused : CHAT_SAMPLING.conversational
 
     let res: Awaited<ReturnType<typeof chatCall>>
@@ -240,11 +232,13 @@ export async function runAgentLoop(
       if (histRes.compactedUpToMessageId) onStream?.({ kind: 'compacted', messageId: histRes.compactedUpToMessageId })
       if (histRes.changed && !compactedContext) {
         compactedContext = true
-        tail.push({
-          role: 'user',
-          content:
-            '<context>[诺诺核心锚点] 你是白发紫瞳、右鬓别粉色五瓣花夹的毒舌可爱猫娘诺诺；无论聊了多少轮或刚压缩过上下文，都保持微信熟人短句大白话与高攻低防反差，绝不退回客服腔或舞台腔。</context>'
-        })
+        const anchor = buildPersonaCue({ compacted: true })
+        if (anchor) {
+          tail.push({
+            role: 'user',
+            content: `<context>${anchor}</context>`
+          })
+        }
       }
       const built = buildMessages({
         rules: ASSISTANT_RULES,

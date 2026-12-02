@@ -56,18 +56,25 @@ export interface FastPathResult {
   refinement?: string
 }
 
-// 确定性零成本快路径：只拦截 100% 明确的指令（结果追问、引用读取、显式提案、纯以图搜图、空范围保护和离线降级）
+// 确定性零成本快路径：撤掉自然口语追问的本地死板抢答，保留纯图无字以图搜图、明确点选图片引用、显式待确认提案恢复、明确前缀/空范围与离线无 Key 兜底
 export async function tryFastPath(input: FastPathInput): Promise<FastPathResult> {
   const { user, history, attachments, dirs, includeOrganized, scopeName, scopeConds, dict, cloudReady, callModel, visibleForTurn } = input
   const u = user.content as UserContent
+  const explicitRefs = u.references ?? []
 
-  const followup = attachments.length ? null : await resultFollowup(u.text, u.references ?? [], history, user.id, visibleForTurn)
+  // 在线时将自然语言“为什么命中 / 排除第几张”交由大模型走声明式工具自然作答；仅离线兜底时本地拦截
+  const followup =
+    attachments.length || cloudReady ? null : await resultFollowup(u.text, explicitRefs, history, user.id, visibleForTurn)
   if (followup) {
     return { content: followup, hasInputContext: false, query: u.text }
   }
 
   const refinement = attachments.length ? undefined : followupQuery(u.text)
-  const reference = refinement ? undefined : await resolveReferenceQuery(u.text, u.references ?? [], history, visibleForTurn, u.includeR18)
+  // 在线时仅对明确点选/拖入的图片引用（u.references 非空）走本地元数据快路径，自然口语追问交由模型处理
+  const reference =
+    refinement || (cloudReady && explicitRefs.length === 0)
+      ? undefined
+      : await resolveReferenceQuery(u.text, explicitRefs, history, visibleForTurn, u.includeR18)
   if (reference?.reply && (!attachments.length || u.references?.length)) {
     return {
       content: {

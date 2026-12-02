@@ -25,10 +25,13 @@ export interface ToolTermination {
   dedupNarration?: boolean
 }
 
-export interface RegisteredTool {
+export interface ToolSchemaDefinition {
   name: string
   description: string
   parameters: ObjectSchema
+}
+
+export interface RegisteredTool extends ToolSchemaDefinition {
   sideEffect?: ToolSideEffect
   silent?: boolean
   formatStart?: (args: Record<string, unknown>) => string
@@ -118,7 +121,7 @@ export function validateToolArgs(
 }
 
 // 序列化为发送给百炼的固定 OpenAI tools 结构（剥离内部 runtimeRequired、sideEffect、formatStart、formatDone 等字段）
-export function toOpenAiTools(tools: readonly RegisteredTool[]) {
+export function toOpenAiTools(tools: readonly ToolSchemaDefinition[]) {
   return tools.map((tool) => {
     const { runtimeRequired: _ignored, ...parameters } = tool.parameters
     return {

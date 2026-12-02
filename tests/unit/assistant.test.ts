@@ -148,11 +148,20 @@ describe('诺诺助手', () => {
       await ask({ ...params, conversationId, text })
       return answer(conversationId)
     }
+    // 在线时自然口语追问走声明式工具，不再本地死板抢答；离线无 Key 时才走本地兜底
+    script.push(
+      { tool_calls: [{ id: 'em', type: 'function', function: { name: 'explain_match', arguments: '{"position":2}' } }] },
+      { content: '第二张是因为它在当次检索中符合已确认的标签条件「甘雨」呀。' },
+      { tool_calls: [{ id: 'ex1', type: 'function', function: { name: 'exclude_image', arguments: '{"position":2,"permanent":false}' } }] }
+    )
     expect((await next('第二张为什么符合条件？')).text).toContain('已确认的标签条件「甘雨」')
     expect((await next('这次排除第二张，以后照常')).images.map((item) => item.imageId)).toEqual(ids.slice(0, 1))
     pushSearchGanyu()
     expect((await next('找标签为甘雨的图')).images.map((item) => item.imageId)).toEqual(ids)
     try {
+      script.push({
+        tool_calls: [{ id: 'ex2', type: 'function', function: { name: 'exclude_image', arguments: '{"position":2,"permanent":true}' } }]
+      })
       await next('以后不要第二张')
       calls.length = 0
       pushSearchGanyu()
@@ -429,9 +438,25 @@ describe('诺诺助手', () => {
     await pg.exec('UPDATE image SET is_r18 = true WHERE id = 1')
     try {
       calls.length = 0
+      // 在线时不抢答自然语言追问，走模型 get_image；离线无 Key 时保留本地兜底
+      script.push(
+        { tool_calls: [{ id: 'gi2', type: 'function', function: { name: 'get_image', arguments: '{"position":2}' } }] },
+        { content: '刚才第二张叫「甘雨夜景」呀。' }
+      )
       await ask({ conversationId: q.conversation.id, text: '刚才第二张图叫什么？', scope: null, includeR18: true })
       expect((await answer(q.conversation.id)).text).toContain('甘雨夜景')
-      expect(calls).toHaveLength(0)
+      expect(calls).toHaveLength(2)
+
+      const savedKey = process.env.DASHSCOPE_API_KEY
+      process.env.DASHSCOPE_API_KEY = ' '
+      try {
+        calls.length = 0
+        await ask({ conversationId: q.conversation.id, text: '刚才第二张图叫什么？', scope: null, includeR18: true })
+        expect((await answer(q.conversation.id)).text).toContain('甘雨夜景')
+        expect(calls).toHaveLength(0)
+      } finally {
+        process.env.DASHSCOPE_API_KEY = savedKey
+      }
 
       await ask({ conversationId: q.conversation.id, text: '再看看刚才的图', scope: { kind: 'category', name: '其他目录' }, includeR18: true })
       script.push({ tool_calls: [{ id: 'x', type: 'function', function: { name: 'get_image', arguments: '{"id":2}' } }] }, { content: '当前目录没有这张图。' })
@@ -490,11 +515,19 @@ describe('诺诺助手', () => {
     expect(q.message.references?.map((r) => r.imageId)).toEqual([3, 1, 2])
     expect(q.message.references?.map((r) => r.name)).not.toContain('过期图名')
     expect((await answer(id)).text).toBe('共同标签：甘雨。')
+    expect(calls).toHaveLength(0)
+    // 无显式 references 的口语追问交由模型工具处理；有显式 references 的点选查询仍本地秒回
+    script.push(
+      { tool_calls: [{ id: 'rr1', type: 'function', function: { name: 'read_referenced_images', arguments: '{}' } }] },
+      { content: '第一组第二张叫「甘雨-好椰」呀。' },
+      { tool_calls: [{ id: 'rr2', type: 'function', function: { name: 'read_referenced_images', arguments: '{}' } }] },
+      { content: '第二组第二张是「甘雨夜景」，有甘雨标签。' }
+    )
     await ask({ ...params, conversationId: id, text: '第一组第二张图叫什么？' })
     expect((await answer(id)).text).toContain('甘雨-好椰')
     await ask({ ...params, conversationId: id, text: '第二组第二张有哪些标签？' })
     expect((await answer(id)).text).toContain('甘雨夜景')
-    expect(calls).toHaveLength(0)
+    calls.length = 0
     const direct = await ask({ ...params, conversationId: id, text: '解释这张图片', references: [ref(3, 1)] })
     expect((await answer(id)).text).toContain('本地')
     expect(calls).toHaveLength(0)
