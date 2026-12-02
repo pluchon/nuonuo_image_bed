@@ -26,7 +26,7 @@
 <p align="center">
   <a href="#功能">功能</a> ·
   <a href="#截图">截图</a> ·
-  <a href="#工作原理">工作原理</a> ·
+  <a href="#系统架构与工作原理">系统架构与工作原理</a> ·
   <a href="#隐私和数据">隐私和数据</a> ·
   <a href="#开发">开发</a>
 </p>
@@ -43,44 +43,69 @@
 
 | 功能 | 说明 |
 | --- | --- |
-| **收图与监听** | 添加任意本地文件夹即可导入，原图不动；实时同步外部的新增、删除和改名，同内容图片自动去重。支持 JPG、PNG、GIF、WEBP、BMP、AVIF、HEIC 及常见 RAW。 |
-| **分类与整理** | 自定义图片名称、分类标签及别名，并用「类目录」按主题归档；复制、移动和删除均支持撤销，删除走系统回收站；已归档的图片支持在弹窗或详情栏按单图/批量「回归源目录」或让「诺诺重新看」；支持按需查找并清理重复与近似图（精确副本按单文件进回收站，支持 6 秒撤销）。 |
-| **检索与看图** | 支持按名字、标签、目录、主色调（10 种本地提取色点，零云端成本）、方向、尺寸和导入时间筛选；`Ctrl + K` 全局命令面板；按月分段网格搭配虚拟滚动，缩略图与大图间支持自然运镜过渡，大图模式支持 `Ctrl + C` / `Delete` / `R` 快捷操作与双图并排同步缩放对比。 |
-| **本地 R-18 分级** | 导入后在独立子进程用 CPU（int8 模型）后台慢速判图，明显的自动标上 R-18；你手动改过的分级结果永远优先。 |
-| **诺诺助手** | 对话与看图问答由 DeepSeek 驱动，图文共用固定工具集与前缀缓存，分档采样并跳过闲聊轮次的多余向量召回；支持联网检索与按图找相似、「全部类目录与已整理图片」范围热感知与缓存复用，开启 R-18 开关时可按已确认标签筛选；支持 `/compact` 压缩、就地编辑重发、流式阅读防抢滚动与回到底部按钮。 |
-| **AI 建议** | 过了本地分级的非 R-18 新图自动交给诺诺看图，生成名字、标签、角色、作品和出处建议，支持逐条采纳、整张采纳以及单图重看。 |
-| **一键整理与用量统计** | 按你的目录规则拟好建目录和归档方案，批准后执行；「设置 → AI」里可直接查看按自然年切换的年度热力图、7天/15天/30天/6个月/1年趋势柱图、五维效率雷达与费用估算。 |
+| **收图与监听** | 添加任意本地文件夹即可导入，原图不动；独立 `mediaWorker` 线程池并行探测与出缩略图，实时同步外部新增、删除和改名，同内容自动去重。支持 JPG、PNG、GIF、WEBP、BMP、AVIF、HEIC 及常见 RAW。 |
+| **分类与整理** | 自定义图片名称、分类标签及别名，并用「类目录」按主题归档；复制、移动和删除均支持撤销，删除走系统回收站；已归档图片支持单图/批量「回归源目录」或让「诺诺重新看」；支持按需查找并清理重复与近似图（精确副本按单文件进回收站，支持 6 秒撤销）。 |
+| **万图极速浏览与检索** | 按月分段 `O(1)` 虚拟网格搭配万图 `O(1)` 多选与零重排优化，`ltm://` 协议内置 48 MiB LRU 缓存与并发去重；支持按名字、标签、目录、主色调（10 种本地提取色点）、方向、尺寸和导入时间筛选，`Ctrl + K` 全局命令面板，大图支持运镜过渡、`Ctrl + C` / `Delete` / `R` 与双图同步对比。 |
+| **本地 R-18 分级** | 导入后在独立 `ratingWorker` 子进程用 CPU（int8 模型）后台慢速判图，明显的自动标上 R-18 且绝不发往云端；你手动改过的分级结果永远优先。 |
+| **诺诺助手（高人味 Harness）** | 由解绑去约束的高人味对话 Harness 驱动，图文共用固定工具集与稳定前缀（实测高频对话前缀缓存命中率 ≥95%），分档采样并跳过闲聊轮次多余向量召回；支持联网检索、按图找相似、默认范围热感知、`/compact` 压缩与流式防泄露过滤。 |
+| **统一「诺诺整理」双速流水线** | 底栏左下角统一「诺诺整理」胶囊收敛看图排队、批量整理与进度状态；新图与重看进入同一双速流水线——并发实时看图配合滚动微批窗口（云端最多 2 批在途），边看边触发 **Tier 1 本地零成本即时归类** 与 **Tier 2 渐进增量规划**；支持**一键硬取消**（实时 Abort + 清空队列 + 撤销在途云端 Batch 且不复活）。 |
+| **熔断保护与用量统计** | 内置 `BudgetGuard` 429/5xx 指数退避熔断与批次防重复提交保护；「设置 → AI」可直接查看按自然年切换的年度热力图、7天/15天/30天/6个月/1年趋势柱图、五维效率雷达与费用估算。 |
 | **外观定制** | 支持浅色、深色和跟随系统，多套主题色、四套主题背景（默认、Halftone、Plotter、Paper）及自定义壁纸，透明度与磨砂层次实时联动并适配半屏窄窗。 |
 
 ## 截图
 
 <p align="center">
-  <img src="https://zlhimage.oss-cn-guangzhou.aliyuncs.com/item_picture/nuonuo_tool_center/readme/screenshots/screenshot-light-8ab5bff52749.png" alt="图库（浅色）" width="49%" />
-  <img src="https://zlhimage.oss-cn-guangzhou.aliyuncs.com/item_picture/nuonuo_tool_center/readme/screenshots/screenshot-dark-968a42d65922.png" alt="图库（深色）" width="49%" />
+  <img src="docs/screenshots/screenshot-light.webp" alt="图库（浅色）" width="49%" />
+  <img src="docs/screenshots/screenshot-dark.webp" alt="图库（深色）" width="49%" />
 </p>
 <p align="center">
-  <img src="https://zlhimage.oss-cn-guangzhou.aliyuncs.com/item_picture/nuonuo_tool_center/readme/screenshots/assistant-light-c57efffaf45b.png" alt="诺诺助手：一句话找图" width="49%" />
-  <img src="https://zlhimage.oss-cn-guangzhou.aliyuncs.com/item_picture/nuonuo_tool_center/readme/screenshots/suggest-dark-b22c1ffba5fd.png" alt="AI 建议：逐条采用" width="49%" />
+  <img src="docs/screenshots/assistant-light.webp" alt="诺诺助手：一句话找图" width="49%" />
+  <img src="docs/screenshots/suggest-dark.webp" alt="AI 建议：逐条采用" width="49%" />
 </p>
 
-## 工作原理
+## 系统架构与工作原理
 
-一张新图进库之后会经过这条流程：
+### 系统全景架构图
 
 ```mermaid
-flowchart TD
-    A["导入文件夹"] --> B["扫描<br/>算哈希、出缩略图"]
-    B --> C["本地分级<br/>WD 模型 · CPU"]
-    C -- "明显 R-18" --> R["标成 R-18<br/>只留在本地"]
-    C -- "其他" --> L["诺诺看图<br/>通义千问"]
-    L --> S["AI 建议"]
-    S -- "你采用" --> D["名字、标签、类目录"]
+flowchart TB
+    Renderer["Renderer (Vue 3.5 + Pinia O(1) 虚拟网格)"]
+    IPC["Preload & Typed IPC + ltm:// 协议 (48MiB LRU 并发去重)"]
+    Main["Main Process (唯一装配根 container.ts / TypedEventBus / TaskCoordinator / 统一看图整理流水线 / 解绑自由化 AI Harness + BudgetGuard 熔断)"]
+    Ports["五大纯 TS Engine Ports (MediaEngine / StorageEngine / SearchIndex / FileOpsEngine / RatingEngine · 未来 Rust NAPI-RS .node 热插拔切口)"]
+    Workers["Workers (mediaWorker 线程池 + ratingWorker utilityProcess)"]
+    DB["PGlite + pgvector"]
+
+    Renderer <--> IPC
+    IPC <--> Main
+    Main <--> Ports
+    Ports <--> Workers
+    Ports <--> DB
 ```
 
-- **前后端进程隔离**：Vue 界面只负责展示与交互，文件读写和数据库操作都在 Electron 主进程完成；图片经自定义 `ltm://` 协议直接读取，不经 IPC 传大图。
-- **嵌入式 Postgres + pgvector**：内置 PGlite 与向量检索扩展，开箱即用，不需要额外安装数据库服务。
-- **后台低负载分级**：分级在单独的工作进程运行，前台活跃时 3 线程、空闲或切到后台时 4 线程，尽量不抢桌面响应。
-- **磁盘操作先记日志**：删除和挪动先写入状态日志再改磁盘，支持即时撤销与意外退出后的启动恢复，复制与移动默认不覆盖已有文件。
+### 统一看图整理双速流水线图
+
+```mermaid
+flowchart LR
+    Entry["导入 / 整理 / 重看"]
+    Queue["本地待看队列"]
+    Dual["并发实时看图 + 滚动微批窗口 (云端最多 2 批在途)"]
+    Tier1["Tier 1 本地零成本即时归类"]
+    Tier2["Tier 2 渐进增量规划"]
+    Cancel["一键硬取消 (实时 Abort + 队列清空 + 撤销在途云端 Batch，不复活)"]
+
+    Entry --> Queue
+    Queue --> Dual
+    Dual --> Tier1
+    Tier1 --> Tier2
+    Dual -. "取消整理" .-> Cancel
+    Queue -. "清空待看" .-> Cancel
+```
+
+- **唯一装配根与强类型协调**：主进程以 `container.ts` 作为唯一装配根，通过 `TypedEventBus` 与 `TaskCoordinator` 集中管理扫描、分级、看图、对话与整理之间的让路/互斥优先级，替代分散闭包状态。
+- **Engine Ports 与异构工作池**：所有底层能力抽象为五大纯 TS `EnginePorts`（`MediaEngine` / `StorageEngine` / `SearchIndex` / `FileOpsEngine` / `RatingEngine`），预留未来 Rust NAPI-RS `.node` 原生模块热插拔切口；图片解码交由 `mediaWorker` 线程池，R-18 判图运行在独立的 `ratingWorker` utilityProcess，保证主线程与界面丝滑响应。
+- **双速流水线与硬取消闭环**：底栏「诺诺整理」胶囊将看图与整理合流为单一队列与滚动微批窗口（云端最多 2 批在途），在看图过程中先完成 Tier 1 本地零成本即时归类，再渐进生成 Tier 2 类目录规划；触发一键硬取消时通过取消代次 + `AbortController` 立即中止实时请求、清空待看队列并撤销在途云端 Batch，确保任务绝不复活。
+- **嵌入式 Postgres + 写前日志**：内置 `PGlite + pgvector` 实现单机向量检索，无需外部数据库服务；删除与挪动文件前先记录操作日志，支持即时撤销与异常重启恢复，复制/移动默认不覆盖已有文件。
 
 ## 隐私和数据
 
@@ -112,8 +137,8 @@ npm run test:e2e     # 端到端测试（先 build），Playwright 驱动真实 
 - 通过环境变量隔离数据目录：`LTM_DATA_DIR`、`LTM_CATEGORY_HOME`、`LTM_MODEL_DIR`。
 - 调整 `src/main/db/schema.ts` 后运行 `npm run db:generate`，迁移只增不删。
 - 更换图标：替换 `resources/icon.png` 后运行 `node scripts/make-icon.mjs`。
-- 诺诺评测集干跑校验：`npx tsx scripts/eval-nono.ts --dry-run`（25 条离线黄金用例校验；不加 `--dry-run` 时会真实调用百炼接口）。
-- 重新生成 README 截图：`$env:LTM_SHOTS='1'; npx vitest run --maxWorkers=1 tests/e2e/readme-shots.test.ts`（使用合成风景图和本地模拟百炼接口）。
+- 诺诺评测集干跑校验：`npx tsx scripts/eval-nono.ts --dry-run`（30 条离线黄金用例校验，支持 `--limit=N` 截取前 N 条；不加 `--dry-run` 时会真实调用百炼接口）。
+- 重新生成 README 截图：`$env:LTM_SHOTS='1'; npx vitest run --maxWorkers=1 tests/e2e/readme-shots.test.ts`（使用合成风景图和本地模拟百炼接口，输出压缩至 `docs/screenshots/`）。
 - 本地生成 int8 分级模型（需要 [uv](https://docs.astral.sh/uv/)）：
 
 ```powershell
@@ -123,23 +148,27 @@ uv run -p 3.11 --with onnxruntime==1.32.0 --with onnx==1.23.2 python scripts/qua
 ```
 src/
   main/
-    config/            模型计价、配置键与百炼客户端参数
+    adapters/          五大引擎端口的纯 TS 默认实现（含 mediaWorker 池调度）
+    bootstrap/         唯一装配根 container.ts 与事件/领域服务装配
+    common/            强类型事件总线 TypedEventBus、读缓存与日志
+    config/            runtimePolicy.ts 集中运行策略、模型计价与百炼配置
     db/                PGlite 实例、Drizzle Schema 与迁移执行
-    ipc/               IPC 通道注册
-    protocol/          ltm:// 缩略图与原图直出协议
+    ipc/               Typed IPC 通道注册
+    ports/             五大纯 TS EnginePorts 契约（预留 Rust NAPI-RS 切口）
+    protocol/          ltm:// 缩略图（48MiB LRU + 并发去重）与原图直出协议
     repositories/      SQL 谓词与数据访问
-    services/ai/       诺诺对话 harness、看图、建议、整理、重新整理、记忆与用量统计
+    services/ai/       解绑高人味诺诺 Harness、BudgetGuard 熔断、统一看图整理流水线与用量统计
     services/fileOps/  目录与文件安全复制、移动、删除及恢复
     services/rating/   本地 WD int8 R-18 分级调度
     services/scan/     图片探测、缩略图与目录增量监听
-    workers/           分级子进程入口
+    workers/           mediaWorker.ts 媒体解码线程池与 ratingWorker.ts 分级子进程
   preload/             通过 contextBridge 暴露的 window.api
-  renderer/            Vue 3 界面、Pinia 状态与主题变量联动
+  renderer/            Vue 3.5 界面、Pinia 状态（万图 O(1) 多选）与主题变量联动
   shared/              主进程与渲染层共用的 IPC 协议、设置与常量
 drizzle/               数据库 SQL 迁移脚本
-scripts/               隔离开发启动、桌面快捷方式、图标与量化脚本
+scripts/               隔离开发启动、桌面快捷方式、图标、评测与量化脚本
 tests/                 单元测试（tests/unit）、黄金评测集（tests/eval）与 Playwright 端到端测试（tests/e2e）
-docs/                  设计文档、重构记录与原型稿
+docs/                  设计文档、重构记录、原型稿与展示截图（docs/screenshots/）
 ```
 
 完整设计见 [docs/design.md](docs/design.md)。
