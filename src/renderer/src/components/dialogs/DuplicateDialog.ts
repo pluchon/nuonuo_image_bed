@@ -1,11 +1,29 @@
-import { defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { DuplicateGroupVO, DuplicateItemVO } from '@shared/api'
 import { thumbUrl } from '@/api/gallery'
+import GridScrollbar from '@/components/gallery/GridScrollbar.vue'
 import { formatDuplicateBytes, useDuplicatesStore } from '@/stores/duplicates'
+
+export type DuplicateMetaTag = { kind: 'dim' | 'fmt' | 'size'; text: string }
+
+/** 将重复图片条目的分辨率、格式与体积拆分为微标签数据。 */
+export function metaTags(item: DuplicateItemVO): DuplicateMetaTag[] {
+  const tags: DuplicateMetaTag[] = []
+  if (item.width && item.height) {
+    tags.push({ kind: 'dim', text: `${item.width}×${item.height}` })
+  }
+  const fmt = item.format?.trim()
+  if (fmt) {
+    tags.push({ kind: 'fmt', text: fmt.toUpperCase() })
+  }
+  tags.push({ kind: 'size', text: formatDuplicateBytes(item.byteSize) })
+  return tags
+}
 
 export default defineComponent({
   name: 'DuplicateDialog',
+  components: { GridScrollbar },
   setup() {
     const store = useDuplicatesStore()
     const {
@@ -21,15 +39,13 @@ export default defineComponent({
     } = storeToRefs(store)
 
     const closeRef = ref<HTMLButtonElement | null>(null)
+    const bodyRef = ref<HTMLElement | null>(null)
     let downOnMask = false
 
-    const formatMeta = (item: DuplicateItemVO): string => {
-      const parts: string[] = []
-      if (item.width && item.height) parts.push(`${item.width}×${item.height}`)
-      if (item.format) parts.push(item.format)
-      parts.push(formatDuplicateBytes(item.byteSize))
-      return parts.join(' · ')
-    }
+    const totalItems = computed(() => groups.value.reduce((sum, g) => sum + g.items.length, 0))
+    const scrollRevision = computed(
+      () => `${open.value ? 1 : 0}:${loading.value ? 1 : 0}:${groups.value.length}:${totalItems.value}`
+    )
 
     const close = (): void => {
       if (store.busy) return
@@ -79,6 +95,8 @@ export default defineComponent({
       error,
       groups,
       closeRef,
+      bodyRef,
+      scrollRevision,
       selectedIds,
       selectedBytes,
       allReclaimableIds,
@@ -91,7 +109,7 @@ export default defineComponent({
       cleanSelected: (): Promise<void> => store.cleanSelected(),
       cleanAll: (): Promise<void> => store.cleanAll(),
       formatBytes: formatDuplicateBytes,
-      formatMeta,
+      metaTags,
       thumbUrl,
       close,
       onMaskDown,

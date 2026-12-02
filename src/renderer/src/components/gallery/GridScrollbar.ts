@@ -20,7 +20,9 @@ export default defineComponent({
     // 预计算的月份分组纵坐标（提供后滚动时走 O(log G) 二分查找，不再遍历 DOM offsetTop）
     monthOffsets: { type: Array as PropType<Array<{ top: number; label: string }>>, default: undefined },
     // 预计算的总内容高度
-    layoutHeight: { type: Number, default: undefined }
+    layoutHeight: { type: Number, default: undefined },
+    // 是否显示装饰性发丝轨道并保持滑块微露（用于弹窗等轻量滚动区）
+    decorated: { type: Boolean, default: false }
   },
   setup(props) {
     const trackH = ref(0)
