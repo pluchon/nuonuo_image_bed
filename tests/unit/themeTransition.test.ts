@@ -3,6 +3,7 @@ import {
   THEME_TRANSITION_EASING,
   buildTransitionAnimation,
   consumeQueuedThemeTransition,
+  prewarmThemeImage,
   queueNextThemeTransition,
   runThemeTransition,
   type ViewTransitionLike
@@ -23,6 +24,7 @@ function setupBrowserStub(opts?: {
   innerWidth?: number
   innerHeight?: number
   withStartViewTransition?: boolean
+  onOffsetHeight?: () => void
 }) {
   const classes = new Set<string>()
   const animate = vi.fn()
@@ -58,20 +60,26 @@ function setupBrowserStub(opts?: {
     })
   })
 
-  vi.stubGlobal('document', {
-    documentElement: {
-      clientWidth: opts?.innerWidth ?? 1000,
-      clientHeight: opts?.innerHeight ?? 800,
-      classList: {
-        add: vi.fn((name: string) => {
-          classes.add(name)
-        }),
-        remove: vi.fn((name: string) => {
-          classes.delete(name)
-        })
-      },
-      animate
+  const documentElement = {
+    clientWidth: opts?.innerWidth ?? 1000,
+    clientHeight: opts?.innerHeight ?? 800,
+    get offsetHeight(): number {
+      opts?.onOffsetHeight?.()
+      return opts?.innerHeight ?? 800
     },
+    classList: {
+      add: vi.fn((name: string) => {
+        classes.add(name)
+      }),
+      remove: vi.fn((name: string) => {
+        classes.delete(name)
+      })
+    },
+    animate
+  }
+
+  vi.stubGlobal('document', {
+    documentElement,
     ...(startViewTransition ? { startViewTransition } : {})
   })
 
@@ -135,14 +143,20 @@ describe('themeTransition', () => {
   })
 
   it('为三种动画生成精确的 clipPath 几何关键帧并在 ::view-transition-new(root) 上驱动 WAAPI', async () => {
-    const { classes, animate, transitions } = setupBrowserStub({ innerWidth: 1000, innerHeight: 800 })
+    const order: string[] = []
+    const { classes, animate, transitions } = setupBrowserStub({
+      innerWidth: 1000,
+      innerHeight: 800,
+      onOffsetHeight: () => order.push('reflow')
+    })
 
     // 1. day-night
     const p1 = runThemeTransition({
       kind: 'day-night',
-      update: vi.fn(),
+      update: () => order.push('update'),
       onAfter: vi.fn()
     })
+    expect(order).toEqual(['update', 'reflow'])
     expect(classes.has('nn-theme-vt')).toBe(true)
     transitions[0].ready.resolve()
     transitions[0].finished.resolve()
@@ -152,10 +166,10 @@ describe('themeTransition', () => {
       1,
       [
         { clipPath: 'circle(0px at 0px 100%)' },
-        { clipPath: `circle(${Math.hypot(1000, 800)}px at 0px 100%)` }
+        { clipPath: `circle(${Math.hypot(1000, 800) * 1.02}px at 0px 100%)` }
       ],
       {
-        duration: 460,
+        duration: 480,
         easing: THEME_TRANSITION_EASING,
         fill: 'both',
         pseudoElement: '::view-transition-new(root)'
@@ -179,7 +193,7 @@ describe('themeTransition', () => {
         { clipPath: 'polygon(0% 100%, 205% 100%, 0% -105%)' }
       ],
       {
-        duration: 440,
+        duration: 460,
         easing: THEME_TRANSITION_EASING,
         fill: 'both',
         pseudoElement: '::view-transition-new(root)'
@@ -197,7 +211,7 @@ describe('themeTransition', () => {
     transitions[2].finished.resolve()
     await p3
 
-    const expectedR = Math.hypot(Math.max(120, 880), Math.max(200, 600))
+    const expectedR = Math.hypot(Math.max(120, 880), Math.max(200, 600)) * 1.02
     expect(animate).toHaveBeenNthCalledWith(
       3,
       [
@@ -205,7 +219,7 @@ describe('themeTransition', () => {
         { clipPath: `circle(${expectedR}px at 120px 200px)` }
       ],
       {
-        duration: 380,
+        duration: 440,
         easing: THEME_TRANSITION_EASING,
         fill: 'both',
         pseudoElement: '::view-transition-new(root)'
@@ -216,11 +230,59 @@ describe('themeTransition', () => {
     expect(fallback).toEqual({
       keyframes: [
         { clipPath: 'circle(0px at 500px 400px)' },
-        { clipPath: `circle(${Math.hypot(500, 400)}px at 500px 400px)` }
+        { clipPath: `circle(${Math.hypot(500, 400) * 1.02}px at 500px 400px)` }
       ],
-      duration: 380,
+      duration: 440,
       easing: THEME_TRANSITION_EASING
     })
+  })
+
+  it('vt.finished 先结束时仍等待 WAAPI anim.finished，并在结束后清理 .nn-theme-vt 与调用 onAfter', async () => {
+    const { classes, animate, transitions } = setupBrowserStub({ innerWidth: 1000, innerHeight: 800 })
+    const animDeferred = createDeferred<void>()
+    animate.mockReturnValueOnce({ finished: animDeferred.promise })
+    const onAfter = vi.fn()
+
+    const p = runThemeTransition({
+      kind: 'day-night',
+      update: vi.fn(),
+      onAfter
+    })
+
+    transitions[0].ready.resolve()
+    transitions[0].finished.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(classes.has('nn-theme-vt')).toBe(true)
+    expect(onAfter).not.toHaveBeenCalled()
+
+    animDeferred.resolve()
+    await p
+
+    expect(classes.has('nn-theme-vt')).toBe(false)
+    expect(onAfter).toHaveBeenCalledTimes(1)
+  })
+
+  it('WAAPI anim.finished 抛 AbortError 时安全兜底清理 .nn-theme-vt 并调用 onAfter', async () => {
+    const { classes, animate, transitions } = setupBrowserStub({ innerWidth: 1000, innerHeight: 800 })
+    const animDeferred = createDeferred<void>()
+    animate.mockReturnValueOnce({ finished: animDeferred.promise })
+    const onAfter = vi.fn()
+
+    const p = runThemeTransition({
+      kind: 'accent-ripple',
+      update: vi.fn(),
+      onAfter
+    })
+
+    transitions[0].ready.resolve()
+    transitions[0].finished.resolve()
+    animDeferred.reject(new Error('AbortError'))
+    await p
+
+    expect(classes.has('nn-theme-vt')).toBe(false)
+    expect(onAfter).toHaveBeenCalledTimes(1)
   })
 
   it('连续快速点击时安全调用 skipTransition 即使抛 InvalidStateError 也不中断后续过渡', async () => {
@@ -264,7 +326,7 @@ describe('themeTransition', () => {
     expect(onAfter2).toHaveBeenCalledTimes(1)
   })
 
-  it('传入 preloadUrl 时等待 decode 或在 150ms 超时后兜底启动 View Transition', async () => {
+  it('传入 preloadUrl 时等待 decode 或在 400ms 超时后兜底启动 View Transition', async () => {
     vi.useFakeTimers()
     const { startViewTransition, transitions } = setupBrowserStub()
 
@@ -287,8 +349,57 @@ describe('themeTransition', () => {
     })
 
     expect(startViewTransition).not.toHaveBeenCalled()
-    await vi.advanceTimersByTimeAsync(150)
+    await vi.advanceTimersByTimeAsync(399)
+    expect(startViewTransition).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
     expect(startViewTransition).toHaveBeenCalledTimes(1)
+
+    transitions[0].ready.resolve()
+    transitions[0].finished.resolve()
+    await p
+  })
+
+  it('prewarmThemeImage 预解码后命中 preloadedUrls 缓存，切换时不再重复加载', async () => {
+    const { startViewTransition, transitions } = setupBrowserStub()
+    const createdSrcs: string[] = []
+
+    vi.stubGlobal(
+      'Image',
+      class FakeImage {
+        private _src = ''
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        set src(value: string) {
+          this._src = value
+          createdSrcs.push(value)
+        }
+        get src(): string {
+          return this._src
+        }
+        decode(): Promise<void> {
+          return Promise.resolve()
+        }
+      }
+    )
+
+    prewarmThemeImage(null)
+    prewarmThemeImage('')
+    expect(createdSrcs).toEqual([])
+
+    const url = 'ltm://bg/prewarm-dark.svg'
+    prewarmThemeImage(url)
+    await Promise.resolve()
+
+    expect(createdSrcs).toEqual([url])
+
+    const p = runThemeTransition({
+      kind: 'day-night',
+      preloadUrl: url,
+      update: vi.fn()
+    })
+
+    expect(startViewTransition).toHaveBeenCalledTimes(1)
+    expect(createdSrcs).toEqual([url])
 
     transitions[0].ready.resolve()
     transitions[0].finished.resolve()

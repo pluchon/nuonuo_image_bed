@@ -24,7 +24,64 @@ const VISIBLE_H = 80
 // 拖动、缩放停下这么久再写文件
 const SAVE_DELAY_MS = 600
 
+// 默认居中窗口尺寸与工作区边距
+const DEFAULT_WIDTH = 1280
+const DEFAULT_HEIGHT = 820
+const WORKAREA_MARGIN = 48
+
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+
+// 解析环境变量 LTM_WINDOW_BOUNDS（"x,y,width,height"），宽高受 MIN_WIDTH/MIN_HEIGHT 约束
+export function parseWindowBoundsEnv(raw: string | undefined): Rectangle | null {
+  if (!raw || typeof raw !== 'string') {
+    return null
+  }
+  const parts = raw.trim().split(',')
+  if (parts.length !== 4 || parts.some((p) => p.trim() === '')) {
+    return null
+  }
+  const nums = parts.map((p) => Number(p.trim()))
+  if (nums.some((n) => !Number.isFinite(n))) {
+    return null
+  }
+  const [x, y, w, h] = nums
+  if (w <= 0 || h <= 0) {
+    return null
+  }
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.max(MIN_WIDTH, Math.round(w)),
+    height: Math.max(MIN_HEIGHT, Math.round(h))
+  }
+}
+
+// 挑选首个非主屏的工作区（无副屏时返回 null）
+export function pickSecondaryWorkArea(
+  displays: ReadonlyArray<{ id: number; workArea: Rectangle }>,
+  primaryId: number
+): Rectangle | null {
+  const secondary = displays.find((d) => d.id !== primaryId)
+  return secondary ? secondary.workArea : null
+}
+
+// 在给定工作区内按目标尺寸（默认 1280×820）减去适量边距居中计算边界
+export function centeredBoundsInWorkArea(
+  workArea: Rectangle,
+  width = DEFAULT_WIDTH,
+  height = DEFAULT_HEIGHT
+): Rectangle {
+  const targetW = Number.isFinite(width) && width > 0 ? Math.round(width) : DEFAULT_WIDTH
+  const targetH = Number.isFinite(height) && height > 0 ? Math.round(height) : DEFAULT_HEIGHT
+  const w = Math.max(MIN_WIDTH, Math.min(targetW, Math.max(MIN_WIDTH, workArea.width - WORKAREA_MARGIN)))
+  const h = Math.max(MIN_HEIGHT, Math.min(targetH, Math.max(MIN_HEIGHT, workArea.height - WORKAREA_MARGIN)))
+  return {
+    x: workArea.x + Math.round((workArea.width - w) / 2),
+    y: workArea.y + Math.round((workArea.height - h) / 2),
+    width: w,
+    height: h
+  }
+}
 
 // 解析存下来的内容：格式不对就当没有
 export function parseWindowState(raw: string): WindowState | null {

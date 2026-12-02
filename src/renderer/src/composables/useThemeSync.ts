@@ -22,7 +22,7 @@ export function backdropOf(values: AppSettings, isDark: boolean): Backdrop {
   return { kind: 'none' }
 }
 
-function backdropPreloadUrl(values: AppSettings, isDark: boolean): string | null {
+export function backdropPreloadUrl(values: AppSettings, isDark: boolean): string | null {
   const bg = values.background
   if (bg === 'halftone' || bg === 'plotter' || bg === 'paper') {
     return sceneOf(bg, isDark).url

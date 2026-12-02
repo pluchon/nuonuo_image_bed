@@ -6,9 +6,10 @@ import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore } from '@/stores/settings'
 import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
+import { backdropPreloadUrl } from '@/composables/useThemeSync'
 import { defaultBackground } from '@/theme/palette'
 import { sceneOf } from '@/theme/scenes'
-import { queueNextThemeTransition } from '@/utils/themeTransition'
+import { prewarmThemeImage, queueNextThemeTransition } from '@/utils/themeTransition'
 import AiPolicySettings from './AiPolicySettings.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import { buildSettingsGroups, TABS, type BoolKey, type RangeKey, type SettingGroup, type SettingRow } from './settingsGroups'
@@ -219,11 +220,16 @@ export default defineComponent({
       }
     }
 
+    const prewarmOppositeBackdrop = (): void => {
+      prewarmThemeImage(backdropPreloadUrl(v.value, !isDark.value))
+    }
+
     watch(
       () => settings.dialogOpen,
       (open) => {
         if (open) {
           update.value = 'idle'
+          prewarmOppositeBackdrop()
           void backup.loadInfo()
           if (settings.tab === 'ai' && !ai.credentialStatus.value) void ai.loadCredentials()
           setTimeout(() => closeRef.value?.focus())
@@ -232,13 +238,22 @@ export default defineComponent({
         }
       }
     )
-    // 切到“数据与缓存”或“图库”时重新读一次缓存大小与路径信息
+    // 切到“数据与缓存”或“图库”时重新读一次缓存大小与路径信息；进入“外观”页时预热对立明暗背景图
     watch(
       () => settings.tab,
       (tab, previous) => {
         if (previous === 'ai') ai.persistCredentials()
+        if (settings.dialogOpen && tab === 'look') prewarmOppositeBackdrop()
         if (settings.dialogOpen && (tab === 'data' || tab === 'library')) void backup.loadInfo()
         if (settings.dialogOpen && tab === 'ai' && !ai.credentialStatus.value) void ai.loadCredentials()
+      }
+    )
+    watch(
+      () => [settings.theme, v.value.background, v.value.customBackground] as const,
+      () => {
+        if (settings.dialogOpen && settings.tab === 'look') {
+          prewarmOppositeBackdrop()
+        }
       }
     )
 

@@ -24,10 +24,15 @@ export interface ViewTransitionLike {
   skipTransition?: () => void
 }
 
+type AnimationLike = {
+  finished?: Promise<unknown>
+}
+
 type DocumentWithVT = {
   documentElement?: {
     clientWidth?: number
     clientHeight?: number
+    offsetHeight?: number
     classList?: {
       add: (token: string) => void
       remove: (token: string) => void
@@ -35,7 +40,7 @@ type DocumentWithVT = {
     animate?: (
       keyframes: Array<Record<string, string>>,
       options?: { duration: number; easing: string; fill?: string; pseudoElement?: string }
-    ) => unknown
+    ) => AnimationLike | unknown
   }
   startViewTransition?: (updateCallback: () => void | Promise<void>) => ViewTransitionLike
 }
@@ -53,10 +58,11 @@ type ImageCtor = new () => {
   decode?: () => Promise<void>
 }
 
-export const THEME_TRANSITION_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
-const PRELOAD_TIMEOUT_MS = 150
+export const THEME_TRANSITION_EASING = 'cubic-bezier(0.32, 0.72, 0, 1)'
+const PRELOAD_TIMEOUT_MS = 400
 const VT_ACTIVE_CLASS = 'nn-theme-vt'
 
+const preloadedUrls = new Set<string>()
 let activeTransition: ViewTransitionLike | null = null
 let queuedSpec: ThemeTransitionSpec | null = null
 let transitionToken = 0
@@ -84,13 +90,13 @@ export function buildTransitionAnimation(
   const h = Math.max(1, Number.isFinite(height) && height > 0 ? height : 800)
 
   if (spec.kind === 'day-night') {
-    const radius = Math.hypot(w, h)
+    const radius = Math.hypot(w, h) * 1.02
     return {
       keyframes: [
         { clipPath: 'circle(0px at 0px 100%)' },
         { clipPath: `circle(${radius}px at 0px 100%)` }
       ],
-      duration: 460,
+      duration: 480,
       easing: THEME_TRANSITION_EASING
     }
   }
@@ -101,20 +107,20 @@ export function buildTransitionAnimation(
         { clipPath: 'polygon(0% 100%, 0% 100%, 0% 100%)' },
         { clipPath: 'polygon(0% 100%, 205% 100%, 0% -105%)' }
       ],
-      duration: 440,
+      duration: 460,
       easing: THEME_TRANSITION_EASING
     }
   }
 
   const x = typeof spec.x === 'number' && Number.isFinite(spec.x) ? spec.x : w / 2
   const y = typeof spec.y === 'number' && Number.isFinite(spec.y) ? spec.y : h / 2
-  const maxRadius = Math.hypot(Math.max(x, w - x), Math.max(y, h - y))
+  const maxRadius = Math.hypot(Math.max(x, w - x), Math.max(y, h - y)) * 1.02
   return {
     keyframes: [
       { clipPath: `circle(0px at ${x}px ${y}px)` },
       { clipPath: `circle(${maxRadius}px at ${x}px ${y}px)` }
     ],
-    duration: 380,
+    duration: 440,
     easing: THEME_TRANSITION_EASING
   }
 }
@@ -143,27 +149,44 @@ function skipActiveTransition(): void {
 }
 
 function preloadImage(url: string, timeoutMs = PRELOAD_TIMEOUT_MS): Promise<void> {
+  if (!url || preloadedUrls.has(url)) {
+    return Promise.resolve()
+  }
   const Img = (globalThis as { Image?: ImageCtor }).Image
-  if (typeof Img !== 'function' || !url) {
+  if (typeof Img !== 'function') {
     return Promise.resolve()
   }
   return new Promise<void>((resolve) => {
     let settled = false
-    const finish = (): void => {
+    const finish = (loaded: boolean): void => {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (loaded) {
+        preloadedUrls.add(url)
+      }
       resolve()
     }
-    const timer = setTimeout(finish, timeoutMs)
+    const timer = setTimeout(() => finish(false), timeoutMs)
     const img = new Img()
-    img.onload = finish
-    img.onerror = finish
-    img.src = url
+    img.onerror = () => finish(false)
     if (typeof img.decode === 'function') {
-      img.decode().then(finish, finish)
+      img.src = url
+      img.decode().then(
+        () => finish(true),
+        () => finish(false)
+      )
+    } else {
+      img.onload = () => finish(true)
+      img.src = url
     }
   })
+}
+
+/** 预解码主题背景图，避免明暗切换瞬间因解码耗时造成首帧卡顿。 */
+export function prewarmThemeImage(url: string | null | undefined): void {
+  if (!url || preloadedUrls.has(url)) return
+  void preloadImage(url)
 }
 
 function resolveViewportSize(doc: DocumentWithVT): { width: number; height: number } {
@@ -197,7 +220,7 @@ export async function runThemeTransition(options: RunThemeTransitionOptions): Pr
   const token = ++transitionToken
   skipActiveTransition()
 
-  if (preloadUrl) {
+  if (preloadUrl && !preloadedUrls.has(preloadUrl)) {
     await preloadImage(preloadUrl, PRELOAD_TIMEOUT_MS)
     if (token !== transitionToken) {
       return
@@ -210,6 +233,8 @@ export async function runThemeTransition(options: RunThemeTransitionOptions): Pr
     if (updated) return
     updated = true
     update()
+    // 禁用 CSS transition 后同步强制一次样式结算，确保新帧快照捕获终态而非 0ms 瞬态
+    void (root as { offsetHeight?: number }).offsetHeight
   }
 
   root.classList?.add(VT_ACTIVE_CLASS)
@@ -229,17 +254,24 @@ export async function runThemeTransition(options: RunThemeTransitionOptions): Pr
   activeTransition = vt
   const { width, height } = resolveViewportSize(doc)
   const { keyframes, duration, easing } = buildTransitionAnimation(spec, width, height)
+  let animFinished: Promise<void> = Promise.resolve()
 
   const readyPromise = Promise.resolve(vt.ready).then(
     () => {
       if (activeTransition !== vt || token !== transitionToken) return
       try {
-        root.animate?.(keyframes, {
+        const anim = root.animate?.(keyframes, {
           duration,
           easing,
           fill: 'both',
           pseudoElement: '::view-transition-new(root)'
-        })
+        }) as AnimationLike | undefined
+        if (anim?.finished && typeof anim.finished.then === 'function') {
+          animFinished = Promise.resolve(anim.finished).then(
+            () => undefined,
+            () => undefined
+          )
+        }
       } catch {
         // 伪元素动画不可用时静默回退
       }
@@ -247,20 +279,19 @@ export async function runThemeTransition(options: RunThemeTransitionOptions): Pr
     () => undefined
   )
 
-  const finishedPromise = Promise.resolve(vt.finished)
-    .then(
-      () => undefined,
-      () => undefined
-    )
-    .finally(() => {
-      if (activeTransition === vt) {
-        activeTransition = null
-      }
-      if (token === transitionToken) {
-        root.classList?.remove(VT_ACTIVE_CLASS)
-      }
-      onAfter?.()
-    })
+  const vtFinished = Promise.resolve(vt.finished).then(
+    () => undefined,
+    () => undefined
+  )
 
-  await Promise.all([readyPromise, finishedPromise])
+  await Promise.all([readyPromise, vtFinished])
+  await animFinished
+
+  if (activeTransition === vt) {
+    activeTransition = null
+  }
+  if (token === transitionToken) {
+    root.classList?.remove(VT_ACTIVE_CLASS)
+  }
+  onAfter?.()
 }
