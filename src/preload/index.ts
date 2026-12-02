@@ -20,6 +20,7 @@ import {
   type AiReferencePreview,
   type AppSettings,
   type DbBootState,
+  type DuplicateFindOptionsDTO,
   type DuplicateScanVO,
   type FolderNodeVO,
   type GalleryListVO,
@@ -92,7 +93,8 @@ const api = {
   gallery: {
     list: (query: GalleryQueryDTO): Promise<ApiResponse<GalleryListVO>> => ipcRenderer.invoke(IpcChannel.galleryList, query),
     detail: (imageId: number): Promise<ApiResponse<ImageDetailVO>> => ipcRenderer.invoke(IpcChannel.galleryDetail, imageId),
-    findDuplicates: (): Promise<ApiResponse<DuplicateScanVO>> => ipcRenderer.invoke(IpcChannel.galleryFindDuplicates),
+    findDuplicates: (options?: DuplicateFindOptionsDTO): Promise<ApiResponse<DuplicateScanVO>> =>
+      ipcRenderer.invoke(IpcChannel.galleryFindDuplicates, options),
     showInFolder: (fileId: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.fileShowInFolder, fileId),
     open: (fileId: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.fileOpen, fileId),
     untaggedDirs: (): Promise<ApiResponse<DirCountVO[]>> => ipcRenderer.invoke(IpcChannel.galleryUntaggedDirs)

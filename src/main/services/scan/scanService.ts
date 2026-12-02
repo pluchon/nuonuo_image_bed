@@ -489,7 +489,7 @@ async function ensureImage(hash: string, abs: string, file: WalkedFile): Promise
 // 图片本身（名字、标签）留着：文件放回来（从回收站还原）后再扫描，按内容哈希认回来
 async function reconcileMissing(rows: ScanFileRow[], present: Set<string>, unreadableDirs: string[]): Promise<void> {
   const gone = rows.filter(
-    (r) => !present.has(pathKey(r.relPath)) && !unreadableDirs.some((d) => isWithin(d, r.relPath))
+    (r) => r.status === 'NORMAL' && !present.has(pathKey(r.relPath)) && !unreadableDirs.some((d) => isWithin(d, r.relPath))
   )
   if (gone.length === 0) {
     return

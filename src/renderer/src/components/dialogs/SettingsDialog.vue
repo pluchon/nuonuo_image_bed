@@ -99,7 +99,7 @@
                       :aria-label="a.label"
                       :aria-pressed="a.on"
                       :style="{ background: a.color, boxShadow: `0 0 0 2px ${a.on ? a.color : 'transparent'}` }"
-                      @click="save({ accent: a.color })"
+                      @click="pickAccent(a.color, $event)"
                     >
                       {{ a.on ? '✓' : '' }}
                     </button>
@@ -159,14 +159,6 @@
                     <button v-if="r.btn" class="set-dlg__btn" type="button" :disabled="busy || restoreBusy" @click="r.run?.()">{{ r.btn }}</button>
                   </template>
 
-                  <template v-else-if="r.type === 'actions'">
-                    <template v-if="r.secondary">
-                      <button class="set-dlg__flat-btn" type="button" :disabled="busy || restoreBusy" @click="r.secondary.run()">{{ r.secondary.label }}</button>
-                      <span class="set-dlg__act-sep" aria-hidden="true" />
-                    </template>
-                    <button class="set-dlg__btn" type="button" :disabled="busy || restoreBusy" @click="r.primary.run()">{{ r.primary.label }}</button>
-                  </template>
-
                   <template v-else-if="r.type === 'update'">
                     <span v-if="updateUi.text" class="set-dlg__upd-text">{{ updateUi.text }}</span>
                     <button
@@ -203,7 +195,6 @@
     @ok="confirmRestore"
     @cancel="cancelRestore"
   />
-  <DuplicateDialog :open="duplicateOpen" @close="duplicateOpen = false" />
 </template>
 
 <script lang="ts" src="./SettingsDialog.ts"></script>

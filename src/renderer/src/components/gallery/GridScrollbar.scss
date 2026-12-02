@@ -43,6 +43,65 @@
     cursor: grabbing;
   }
 
+  // 装饰模式：细发丝轨道 + 端点圆点，滑块静止时微露，交互时升至全亮并微扩宽度
+  &--decorated {
+    right: 6px;
+  }
+
+  &__track {
+    position: absolute;
+    top: 8px;
+    bottom: 8px;
+    right: 6px;
+    width: 2px;
+    border-radius: 999px;
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--a) 26%, transparent),
+      color-mix(in srgb, var(--c-b-D86F95) 26%, transparent)
+    );
+    pointer-events: none;
+
+    &::before,
+    &::after {
+      content: '';
+      position: absolute;
+      left: 50%;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      transform: translateX(-50%);
+      opacity: 0.65;
+    }
+
+    &::before {
+      top: -3px;
+      background: var(--a);
+    }
+
+    &::after {
+      bottom: -3px;
+      background: var(--c-b-D86F95);
+    }
+  }
+
+  &--decorated &__thumb {
+    opacity: 0.58;
+  }
+
+  &--decorated#{&}--active &__thumb {
+    right: 3px;
+    width: 8px;
+    opacity: 1;
+  }
+
+  &--decorated:hover &__thumb,
+  &--decorated#{&}--drag &__thumb {
+    right: 2px;
+    width: 10px;
+    opacity: 1;
+  }
+
   // 月份气泡：跟着滑块中心，停在滚动条左边
   &__bubble {
     position: absolute;

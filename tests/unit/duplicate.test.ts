@@ -5,7 +5,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { EMBEDDING_CONFIG } from '../../src/main/config/cloudConfig'
 import { closeDatabase, getDatabase, openDatabase } from '../../src/main/db/client'
 import { saveEmbedding } from '../../src/main/repositories/aiSearchRepository'
-import { clusterDuplicates, findDuplicates, type DuplicateSourceRecord } from '../../src/main/services/duplicateService'
+import {
+  UNIT_VECTOR_CACHE_MAX_ENTRIES,
+  clearUnitVectorCache,
+  clusterDuplicates,
+  findDuplicates,
+  getUnitVectorCacheStats,
+  invalidateDuplicateCache,
+  type DuplicateSourceRecord
+} from '../../src/main/services/duplicateService'
 import { configureFileOps, deleteImageFiles, flushPendingDeletes, undoDelete } from '../../src/main/services/fileOps/fileOpsService'
 import { getImageDetail } from '../../src/main/services/galleryService'
 import { hashBuffer } from '../../src/main/services/scan/imageProbe'
@@ -110,6 +118,33 @@ describe('重复/近似图聚簇算法 clusterDuplicates', () => {
 
     expect(res.reclaimableBytes).toBe(2_000_000 + 5_000_000 + 9_000_000)
   })
+
+  it('按宽高比升序剪枝与 Float32Array 归一化等价处理乱序宽高比候选集', () => {
+    const records: DuplicateSourceRecord[] = [
+      // 竖屏 1000x2000 (aspect 0.5) 与 1050x2000 (aspect 0.525, 相对差 ~4.8% <= 0.15)
+      makeRecord({ imageId: 20, fileId: 20, relPath: 'v1.jpg', width: 1000, height: 2000, byteSize: 3000 }),
+      // 横屏 2000x1000 (aspect 2.0) 与 2100x1000 (aspect 2.1, 相对差 ~4.8% <= 0.15)
+      makeRecord({ imageId: 21, fileId: 21, relPath: 'h1.jpg', width: 2000, height: 1000, byteSize: 4000 }),
+      // 孤立方图 1000x1000 (aspect 1.0，与上下都差 > 0.15，即使向量相同也不聚簇)
+      makeRecord({ imageId: 22, fileId: 22, relPath: 'sq.jpg', width: 1000, height: 1000, byteSize: 5000 }),
+      makeRecord({ imageId: 23, fileId: 23, relPath: 'h2.jpg', width: 2100, height: 1000, byteSize: 2000 }),
+      makeRecord({ imageId: 24, fileId: 24, relPath: 'v2.jpg', width: 1050, height: 2000, byteSize: 1000 })
+    ]
+    const shared = unitVec(1, 0, 0)
+    const embeddings = new Map<number, number[]>([
+      [20, shared],
+      [21, shared],
+      [22, shared],
+      [23, shared],
+      [24, shared]
+    ])
+
+    const res = clusterDuplicates(records, embeddings)
+    expect(res.groups.map((g) => ({ id: g.id, ids: g.items.map((i) => i.imageId) }))).toEqual([
+      { id: 'similar-20', ids: [24, 20] },
+      { id: 'similar-21', ids: [23, 21] }
+    ])
+  })
 })
 
 describe('findDuplicates 与 deleteImageFiles 精确副本清理', () => {
@@ -203,5 +238,26 @@ describe('findDuplicates 与 deleteImageFiles 精确副本清理', () => {
     expect(existsSync(join(sourceA, 'dup.jpg'))).toBe(true)
     expect(existsSync(join(categoryRoot, '精选', 'dup-cat.jpg'))).toBe(true)
     expect((await getImageDetail(1)).locations.map((l) => l.fileId)).toEqual([1, 3])
+  })
+
+  it('findDuplicates 按 (dbDir, model) 作用域缓存归一化向量，invalidateDuplicateCache 后仍复用', async () => {
+    expect(UNIT_VECTOR_CACHE_MAX_ENTRIES).toBe(25_000)
+    clearUnitVectorCache()
+    expect(getUnitVectorCacheStats().size).toBe(0)
+
+    const first = await findDuplicates()
+    expect(first.groups.map((g) => g.id)).toEqual(['similar-2'])
+    expect(getUnitVectorCacheStats()).toMatchObject({
+      model: EMBEDDING_CONFIG.model,
+      size: 2
+    })
+
+    invalidateDuplicateCache()
+    const second = await findDuplicates({ force: true })
+    expect(second.groups.map((g) => g.id)).toEqual(['similar-2'])
+    expect(getUnitVectorCacheStats().size).toBe(2)
+
+    clearUnitVectorCache()
+    expect(getUnitVectorCacheStats()).toEqual({ dbDir: null, model: null, size: 0 })
   })
 })

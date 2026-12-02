@@ -468,6 +468,11 @@ export default defineComponent({
       gallery.zoomBy(e.deltaY < 0 ? -1 : 1)
     }
 
+    const onThumbError = (e: Event): void => {
+      const img = e.currentTarget as HTMLImageElement | null
+      if (img) img.hidden = true
+    }
+
     // 把某张图滚到看得见的位置：单按一下平滑滚过去，按住不放连续跳时直接到位（平滑滚动会跟不上）
     const reveal = (id: number, smooth = false): void => {
       void nextTick(() => {
@@ -678,7 +683,8 @@ export default defineComponent({
       onTileDown,
       onGridMove,
       onDragStart,
-      onWheel
+      onWheel,
+      onThumbError
     }
   }
 })

@@ -1,6 +1,7 @@
 import { desc, eq, inArray } from 'drizzle-orm'
 import { sql } from 'drizzle-orm'
 import { BizError } from '../common/bizError'
+import { invalidateProfileSnapshotCache } from '../common/readCache'
 import { getDatabase, type AppDatabase } from '../db/client'
 import { aiMemory, aiProfile } from '../db/schema'
 import { getWorkflow, upsertWorkflow } from './aiWorkflowRepository'
@@ -66,6 +67,7 @@ export async function invalidateProfileCache(tx: Tx): Promise<void> {
   }
   await tx.execute(sql`update app_setting set value=value-'digest'-'lastSuccess'
     where key='ai.dream.summary' and delete_state=0`)
+  invalidateProfileSnapshotCache()
 }
 
 export async function replaceOrDeletePreference(

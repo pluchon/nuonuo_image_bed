@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { fitToScreens, parseWindowState } from '../../src/main/window/windowState'
+import {
+  centeredBoundsInWorkArea,
+  fitToScreens,
+  parseWindowBoundsEnv,
+  parseWindowState,
+  pickSecondaryWorkArea
+} from '../../src/main/window/windowState'
 
 const MAIN = { x: 0, y: 0, width: 1920, height: 1040 }
 const SIDE = { x: 1920, y: 0, width: 1920, height: 1040 }
@@ -47,5 +53,62 @@ describe('窗口位置记忆', () => {
   it('比屏幕还大的窗口缩到工作区以内', () => {
     const s = { x: 0, y: 0, width: 3000, height: 2000, maximized: false }
     expect(fitToScreens(s, [MAIN])).toMatchObject({ width: 1920, height: 1040 })
+  })
+
+  it('parseWindowBoundsEnv 解析环境变量并校验格式与最小尺寸', () => {
+    expect(parseWindowBoundsEnv(undefined)).toBeNull()
+    expect(parseWindowBoundsEnv('')).toBeNull()
+    expect(parseWindowBoundsEnv('100,200,1280')).toBeNull()
+    expect(parseWindowBoundsEnv('100,,1280,820')).toBeNull()
+    expect(parseWindowBoundsEnv('a,0,1280,820')).toBeNull()
+    expect(parseWindowBoundsEnv('0,0,0,820')).toBeNull()
+    expect(parseWindowBoundsEnv('0,0,1280,-100')).toBeNull()
+
+    expect(parseWindowBoundsEnv(' 1920, -100, 1280.4, 820.6 ')).toEqual({
+      x: 1920,
+      y: -100,
+      width: 1280,
+      height: 821
+    })
+    expect(parseWindowBoundsEnv('10,20,300,200')).toEqual({
+      x: 10,
+      y: 20,
+      width: 960,
+      height: 600
+    })
+  })
+
+  it('pickSecondaryWorkArea 返回首个非主屏工作区，无副屏返回 null', () => {
+    expect(pickSecondaryWorkArea([{ id: 1, workArea: MAIN }], 1)).toBeNull()
+    expect(
+      pickSecondaryWorkArea(
+        [
+          { id: 1, workArea: MAIN },
+          { id: 2, workArea: SIDE }
+        ],
+        1
+      )
+    ).toEqual(SIDE)
+  })
+
+  it('centeredBoundsInWorkArea 按目标尺寸及边距在工作区内居中计算边界', () => {
+    expect(centeredBoundsInWorkArea(SIDE)).toEqual({
+      x: 2240,
+      y: 110,
+      width: 1280,
+      height: 820
+    })
+    expect(centeredBoundsInWorkArea({ x: 1920, y: 0, width: 1280, height: 760 })).toEqual({
+      x: 1944,
+      y: 24,
+      width: 1232,
+      height: 712
+    })
+    expect(centeredBoundsInWorkArea({ x: -1080, y: 0, width: 1080, height: 1920 })).toEqual({
+      x: -1056,
+      y: 550,
+      width: 1032,
+      height: 820
+    })
   })
 })

@@ -388,7 +388,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(second.text).toBe('换一张眼镜狐娘给你看看喵～')
   })
 
-  it('对话式追问注入 [会话状态]（绝不泄露 R-18 图名），且 allAlreadyShown 时流式输出第二步暖心回复', async () => {
+  it('对话式追问注入 shown(...) 紧凑状态（绝不泄露 R-18 图名），且 allAlreadyShown 时流式输出第二步暖心回复', async () => {
     const { pg } = getDatabase()
     const { rows: [r18] } = await pg.query<{ id: number }>(`
       INSERT INTO image (content_hash, format, byte_size, width, height, display_name, is_r18, visual_features)
@@ -445,14 +445,13 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
       expect(turn2Msgs.filter((m) => m.role === 'system')).toHaveLength(1)
       const step0OfTurn2 = String(turn2Msgs.at(-1)?.content ?? '')
       expect(step0OfTurn2).toContain('<context>')
-      expect(step0OfTurn2).toContain('[会话状态]')
-      expect(step0OfTurn2).toContain('本段对话已展示过 3 张图')
+      expect(step0OfTurn2).toContain('shown(3):')
       expect(step0OfTurn2).toContain('眼镜学妹')
       expect(step0OfTurn2).not.toContain('绝对机密R18图')
       expect(JSON.stringify(calls[2].messages[0])).toBe(JSON.stringify(calls[0].messages[0]))
 
       const toolMsg = (calls[3].messages as Array<{ role: string; content: string }>).find((m) => m.role === 'tool')
-      expect(JSON.parse(toolMsg!.content)).toMatchObject({ total: 0, alreadyShownCount: 3, allAlreadyShown: true })
+      expect(JSON.parse(toolMsg!.content)).toMatchObject({ status: 'all_shown', total: 0, alreadyShownCount: 3, allAlreadyShown: true })
     } finally {
       await pg.query('UPDATE image SET delete_state = 1 WHERE id = $1', [r18.id])
     }
@@ -626,7 +625,11 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
 
     // 第 1 步返回的 closestTags 供模型决策，第 2 步产出的 reasoning_content 保留在历史 assistant 消息中
     const step1Tool = (calls[1].messages as Array<{ role: string; content: string }>).find((m) => m.role === 'tool')
-    expect(JSON.parse(step1Tool!.content)).toMatchObject({ total: 0, closestTags: ['插画'] })
+    const step1Parsed = JSON.parse(step1Tool!.content) as Record<string, unknown>
+    expect(step1Parsed).toMatchObject({ status: 'no_match', total: 0, closestTags: ['插画'] })
+    expect(step1Parsed.alreadyShownCount).toBeUndefined()
+    expect(step1Parsed.allAlreadyShown).toBeUndefined()
+    expect(step1Parsed.hint).toBeUndefined()
     const step2Assistant = (calls[2].messages as Array<{ role: string; reasoning_content?: string }>).findLast(
       (m) => m.role === 'assistant' && m.reasoning_content
     )
@@ -641,7 +644,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     ])
   })
 
-  it('保留诺诺自然口吻历史并注入第④层客观 [情景] 提示（中断衔接，不含机械避重注），同时保持前缀完全一致', async () => {
+  it('保留诺诺自然口吻历史并注入第④层客观 prev_interrupted=true 提示（不含机械避重注），同时保持前缀完全一致', async () => {
     const { pg } = getDatabase()
     script.push(
       { tool_calls: [{ id: 'v1', type: 'function', function: { name: 'search_images', arguments: JSON.stringify({ tags: ['插画'], contrast: [] }) } }] },
@@ -685,11 +688,11 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(historyStr).not.toContain('（本轮查询了图库。）')
     expect(historyStr).toContain('[软件记录] 上轮对话被主人半途打断；已执行：检索图库：猫 · 0 张')
 
-    // 第④层以 <context> 注入纯净客观事实与中断衔接提示（无机械审词避重注），且第①②层系统前缀保持字节一致
+    // 第④层以 <context> 注入纯净客观事实与中断衔接标记（无机械审词避重注），且第①②层系统前缀保持字节一致
     const tailUser = String(latestMsgs.at(-1)?.content ?? '')
     expect(tailUser).toContain('<context>')
     expect(tailUser).not.toContain('[表达避重]')
-    expect(tailUser).toContain('[情景] 上一轮在半途被主人打断')
+    expect(tailUser).toContain('prev_interrupted=true')
     expect(JSON.stringify(latestMsgs[0])).toBe(JSON.stringify(calls[0].messages[0]))
   })
 
@@ -764,7 +767,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
         blocks: partialReply.blocks
       })
 
-      // 下一轮紧接着插嘴提问不报 CONFLICT，且模型上下文能看到上轮被中断时已执行的动作摘要与 [情景] 提示
+      // 下一轮紧接着插嘴提问不报 CONFLICT，且模型上下文能看到上轮被中断时已执行的动作摘要与 prev_interrupted=true 标记
       script.push({ content: '好嘞，那我接着按刚才的结果给你挑一张~' })
       await ask({ conversationId: q.conversation.id, text: '不用全看了，只挑第一张就行', scope: null, includeR18: false })
       const followReply = await answer(q.conversation.id)
@@ -776,7 +779,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
       expect(prevAssistantStr).toContain('[软件记录] 上轮对话被主人半途打断；已执行：检索图库：glasses · 2 张；记住一条偏好 · 已保存')
       const followTail = String(followMsgs.at(-1)?.content ?? '')
       expect(followTail).toContain('<context>')
-      expect(followTail).toContain('[情景] 上一轮在半途被主人打断')
+      expect(followTail).toContain('prev_interrupted=true')
     } finally {
       await pg.query('DELETE FROM ai_memory')
     }
@@ -785,8 +788,9 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
   it('移除 reply_with_followup 后走原生流式正文输出，且工具 Schema 单源一致', async () => {
     expect(ASSISTANT_TOOL_MAP.has('reply_with_followup')).toBe(false)
     expect(ASSISTANT_TOOLS).toEqual(SCHEMA_ASSISTANT_TOOLS)
-    expect(PERSONA_FEW_SHOT_MESSAGES).toHaveLength(8)
+    expect(PERSONA_FEW_SHOT_MESSAGES).toHaveLength(12)
     expect(ASSISTANT_RULES.length).toBeLessThan(1200)
+    expect(ASSISTANT_RULES).not.toContain('——')
 
     const story = '从前有一只住在钟楼顶层的小白猫，每天帮月亮擦拭微光。'
     script.push({ content: story })
@@ -855,7 +859,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(newPrefix).not.toContain('仅源目录火羽')
   })
 
-  it('可检索范围为空时 search_images 返回 scopeEmpty，且助手保留诺诺口吻回复不被静态文案覆盖', async () => {
+  it('可检索范围为空时 search_images 返回 status=empty_scope，且助手保留诺诺口吻回复不被静态文案覆盖', async () => {
     const { pg } = getDatabase()
     // 清空测试图像，仅留空白类目录
     await pg.exec('UPDATE image SET delete_state = 1 WHERE delete_state = 0')
@@ -865,7 +869,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     const rFast = await answer(qFast.conversation.id)
     expect(rFast.text).toContain('诺诺把类目录翻了一遍')
 
-    // 2. 经由大模型工具循环拿到 scopeEmpty 后，模型生成的真实回复不被覆盖
+    // 2. 经由大模型工具循环拿到 status=empty_scope 后，模型生成的真实回复不被覆盖
     script.push(
       {
         tool_calls: [
@@ -881,7 +885,8 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(reply.how).toBeNull()
     const toolMsgs = calls.at(-1)!.messages as Array<{ role: string; content?: unknown }>
     const toolPayload = JSON.parse(String(toolMsgs.findLast((m) => m.role === 'tool')?.content ?? '{}'))
-    expect(toolPayload.scopeEmpty).toBe(true)
+    expect(toolPayload.status).toBe('empty_scope')
+    expect(toolPayload.hint).toBeUndefined()
     expect(typeof toolPayload.scopeReason).toBe('string')
   })
 
@@ -1050,8 +1055,8 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
 
     const step0Tail = String(step0Msgs.at(-1)?.content ?? '')
     expect(step0Tail).toContain('<context>')
-    expect(step0Tail).toContain('全部类目录与已整理图片')
-    expect(step0Tail).toContain('轮间新源标签')
+    expect(step0Tail).toContain('scope=全部类目录与已整理图片')
+    expect(step0Tail).toContain('new_tags=轮间新源标签')
 
     const midNotice = step1Msgs.find(
       (m) => m.role === 'user' && JSON.stringify(m.content).includes('[图库实时新增]')
@@ -1207,7 +1212,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(buildPersonaCue({ turnCount: 6 })).toContain('[诺诺锚点]')
     expect(buildPersonaCue({ compacted: true })).toContain('[诺诺锚点]')
 
-    // 1. 首轮带 [新对话开场]、次轮省略；两轮前缀（第①②层与少样本）字节完全一致，且不含情绪导演注或避重命令
+    // 1. 结构化紧凑键值 <context> 信封，不含官僚指导语、情绪导演注或避重命令；两轮前缀（第①②层与少样本）字节完全一致
     script.push({ content: '啊？你别突然来这套行不行，真的，耳朵都要热了' }, { content: '行吧，累了就先歇着，别硬扛。' })
     const q = await ask({ conversationId: null, text: '最喜欢你了', scope: null, includeR18: false })
     await answer(q.conversation.id)
@@ -1217,7 +1222,9 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(firstMsgs.slice(1, prefixLen).map((m) => m.role)).toEqual(PERSONA_FEW_SHOT_MESSAGES.map((m) => m.role))
     const firstTail = String(firstMsgs.at(-1)?.content ?? '')
     expect(firstTail).toContain('<context>')
-    expect(firstTail).toContain('[新对话开场]')
+    expect(firstTail).toMatch(/time=\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| scope=全部类目录 \| r18=off/)
+    expect(firstTail).not.toContain('[新对话开场]')
+    expect(firstTail).not.toContain('当前时间')
     expect(firstTail).not.toContain('[角色状态：')
     expect(firstTail).not.toContain('[表达避重]')
     expect(firstTail).not.toContain('[反回拉]')
@@ -1229,6 +1236,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     expect(JSON.stringify(secondMsgs.slice(0, prefixLen))).toBe(JSON.stringify(firstMsgs.slice(0, prefixLen)))
     const secondTail = String(secondMsgs.at(-1)?.content ?? '')
     expect(secondTail).toContain('<context>')
+    expect(secondTail).toMatch(/time=\d{4}-\d{2}-\d{2} \d{2}:\d{2} \| scope=全部类目录 \| r18=off/)
     expect(secondTail).not.toContain('[新对话开场]')
     expect(secondTail).not.toContain('[角色状态：')
     expect(secondTail).not.toContain('[表达避重]')
@@ -1269,6 +1277,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
       await ask({ conversationId: qLarge.conversation.id, text: '再聊聊别的', scope: null, includeR18: false })
       await answer(qLarge.conversation.id)
       const nextTurnTail = String((calls.at(-1)!.messages.at(-1) as { content?: unknown } | undefined)?.content ?? '')
+      expect(nextTurnTail).not.toContain('new_tags=')
       expect(nextTurnTail).not.toContain('[图库最新变更]')
     } finally {
       await pg.exec(`
@@ -1414,7 +1423,7 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
     `)
 
     try {
-      // 1. R-18 关闭时：onlyR18: true 被直接拒绝（r18SwitchOff），R18 专属标签检索 0 命中
+      // 1. R-18 关闭时：onlyR18: true 被直接拒绝（status: 'r18_off'），R18 专属标签检索 0 命中
       script.push(
         { tool_calls: [{ id: 'r-off-1', type: 'function', function: { name: 'search_images', arguments: '{"onlyR18":true,"contrast":[]}' } }] },
         { content: '没开 R-18 开关我看不到哦，自己把下面开关打开嘛。' }
@@ -1425,7 +1434,8 @@ describe('AgentHarness 集成动态工具与通用视觉过滤', () => {
       const offTool1 = JSON.parse(
         String((calls.at(-1)!.messages as Array<{ role: string; content: string }>).findLast((m) => m.role === 'tool')?.content ?? '{}')
       )
-      expect(offTool1.r18SwitchOff).toBe(true)
+      expect(offTool1.status).toBe('r18_off')
+      expect(offTool1.hint).toBeUndefined()
 
       script.push(
         { tool_calls: [{ id: 'r-off-2', type: 'function', function: { name: 'search_images', arguments: '{"tags":["R18专属测试"],"contrast":[]}' } }] },

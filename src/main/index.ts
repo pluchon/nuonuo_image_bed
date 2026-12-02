@@ -13,7 +13,15 @@ import { originalPathOf } from './services/galleryService'
 import { getSettings } from './services/settingsService'
 import { attachCloseBehavior, markQuitting, showWindow } from './window/trayControl'
 import { windowBackground } from './window/windowControl'
-import { loadWindowState, MIN_HEIGHT, MIN_WIDTH, trackWindowState } from './window/windowState'
+import {
+  centeredBoundsInWorkArea,
+  loadWindowState,
+  MIN_HEIGHT,
+  MIN_WIDTH,
+  parseWindowBoundsEnv,
+  pickSecondaryWorkArea,
+  trackWindowState
+} from './window/windowState'
 
 const currentDir = fileURLToPath(new URL('.', import.meta.url))
 
@@ -81,13 +89,25 @@ async function initialTheme(dbReady: boolean): Promise<ThemeMode> {
 function createMainWindow(theme: ThemeMode): BrowserWindow {
   const iconPath = join(app.getAppPath(), 'resources', process.platform === 'win32' ? 'icon.ico' : 'icon.png')
   const stateFile = join(paths.root, 'window-state.json')
-  const saved = loadWindowState(
-    stateFile,
-    screen.getAllDisplays().map((d) => d.workArea)
-  )
-  const bounds = saved
-    ? { width: saved.width, height: saved.height, ...(saved.x !== null && saved.y !== null ? { x: saved.x, y: saved.y } : {}) }
-    : { width: 1280, height: 820, useContentSize: true }
+  const displays = screen.getAllDisplays()
+  const envBounds = parseWindowBoundsEnv(process.env.LTM_WINDOW_BOUNDS)
+  const secondaryArea =
+    !envBounds && process.env.LTM_DISPLAY === 'secondary'
+      ? pickSecondaryWorkArea(displays, screen.getPrimaryDisplay().id)
+      : null
+  const overrideBounds = envBounds ?? (secondaryArea ? centeredBoundsInWorkArea(secondaryArea) : null)
+  const skipStateMemory = Boolean(overrideBounds) || process.env.LTM_DISPLAY === 'secondary'
+  const saved = overrideBounds
+    ? null
+    : loadWindowState(
+        stateFile,
+        displays.map((d) => d.workArea)
+      )
+  const bounds = overrideBounds
+    ? overrideBounds
+    : saved
+      ? { width: saved.width, height: saved.height, ...(saved.x !== null && saved.y !== null ? { x: saved.x, y: saved.y } : {}) }
+      : { width: 1280, height: 820, useContentSize: true }
   const win = new BrowserWindow({
     ...bounds,
     minWidth: MIN_WIDTH,
@@ -106,10 +126,12 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
     }
   })
   win.once('ready-to-show', () => {
-    if (saved?.maximized) win.maximize()
+    if (!skipStateMemory && saved?.maximized) win.maximize()
     win.show()
   })
-  trackWindowState(win, stateFile)
+  if (!skipStateMemory) {
+    trackWindowState(win, stateFile)
+  }
   attachCloseBehavior(win, iconPath)
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('https://') || url.startsWith('http://')) {

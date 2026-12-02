@@ -10,7 +10,6 @@ import { SEARCH_IMAGES_SCHEMA } from '../toolSchemas'
 
 const BRIEF_MAX = 8
 const CLOSEST_TAGS_MAX = 6
-const NO_MATCH_HINT = '没有直接命中的图，可以看看这些相近标签或换个说法再搜一次；如果还是 0 张，就用诺诺熟人大白话直接告诉用户，不编造也不擅自扩大范围。'
 
 const ORIENTATION_LABEL: Record<string, string> = {
   portrait: '竖图',
@@ -188,7 +187,7 @@ export const searchImagesTool = defineTool({
     if (result.outcome?.type === 'awaiting_contrast') return `${start} · 需补充对照`
     const parsed = parseToolJson(result.content) as Record<string, unknown> | null
     if (isToolError(parsed)) return `${start} · 未执行`
-    if (parsed?.allAlreadyShown === true) return `${start} · 暂无新图`
+    if (parsed?.status === 'all_shown' || parsed?.allAlreadyShown === true) return `${start} · 暂无新图`
     if (typeof parsed?.total === 'number') return `${start} · ${parsed.total} 张`
     return start
   },
@@ -198,10 +197,9 @@ export const searchImagesTool = defineTool({
     if (args.onlyR18 === true && !env.includeR18) {
       return {
         content: JSON.stringify({
+          status: 'r18_off',
           total: 0,
-          images: [],
-          r18SwitchOff: true,
-          hint: '当前未开启“包含 R-18”开关，看不到也不检索 R-18 图片；直接用诺诺口吻提醒用户先打开输入框下方的 R-18 开关就行，绝不编造任何 R-18 图片。'
+          images: []
         }),
         outcome: { type: 'none' }
       }
@@ -291,8 +289,16 @@ export const searchImagesTool = defineTool({
     const scopeEmpty = total === 0 && !allAlreadyShown && !(await hasSearchableImage(env.dirs, env.includeR18, env.includeOrganized))
     const closestTags = total === 0 && !allAlreadyShown && !scopeEmpty ? findClosestTags(args, env.tags, env.includeR18) : []
     const scopeReason = scopeEmpty ? await emptyScopeText(env.dirs, env.includeR18, env.includeOrganized) : undefined
+    const status: 'empty_scope' | 'all_shown' | 'no_match' | 'ok' = scopeEmpty
+      ? 'empty_scope'
+      : allAlreadyShown
+        ? 'all_shown'
+        : total === 0
+          ? 'no_match'
+          : 'ok'
     return {
       content: JSON.stringify({
+        status,
         total,
         images: items.map((i) => ({
           id: i.imageId,
@@ -301,19 +307,10 @@ export const searchImagesTool = defineTool({
           ...(i.isR18 ? { isR18: true } : {})
         })),
         ...(env.includeR18 ? { r18Total: outcome.imageIds.length - outcome.ordinaryIds.length } : {}),
-        alreadyShownCount,
-        allAlreadyShown,
-        ...(allAlreadyShown
-          ? { hint: '符合条件的图前面都展示过了，用诺诺自然大白话如实告诉用户暂时没有其他新图，不编造也不硬凑。' }
-          : {}),
-        ...(scopeEmpty
-          ? {
-              scopeEmpty: true,
-              scopeReason,
-              hint: '当前可检索范围为空（还没有已确认标签的可用图片），不必反复换词重搜；直接用诺诺熟人斗嘴般的自然口语告诉用户原因并轻快提醒就行。'
-            }
-          : {}),
-        ...(closestTags.length > 0 ? { closestTags, hint: NO_MATCH_HINT } : {})
+        ...(alreadyShownCount > 0 ? { alreadyShownCount } : {}),
+        ...(allAlreadyShown ? { allAlreadyShown: true } : {}),
+        ...(scopeEmpty ? { scopeReason } : {}),
+        ...(closestTags.length > 0 ? { closestTags } : {})
       }),
       outcome: {
         type: 'search',

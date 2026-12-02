@@ -351,13 +351,13 @@ describe('诺诺助手', () => {
     expect(firstMsgs[0].role).toBe('system')
     const sys = JSON.stringify(firstMsgs[0].content)
     expect(sys).toContain('ephemeral')
-    expect(sys).toContain('核心档案（第 1 版）')
+    expect(sys).toContain('## 核心档案')
     expect(sys).toContain('甘雨')
     // 只用在 R-18 图上的标签不进词表
     expect(sys).not.toContain('只在R18')
     const firstUserTail = String(firstMsgs.at(-1)?.content ?? '')
     expect(firstUserTail).toContain('<context>')
-    expect(firstUserTail).toContain('包含 R-18')
+    expect(firstUserTail).toContain('r18=on')
     expect(firstUserTail).toContain('甘雨在晚上的照片')
     // 第二次请求：工具结果只给 R-18 的数量，不给名字
     const toolMsg = (calls[1].messages as Array<{ role: string; content: string }>).find((m) => m.role === 'tool')

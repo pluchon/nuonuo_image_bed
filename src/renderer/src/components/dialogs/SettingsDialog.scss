@@ -503,37 +503,6 @@
     }
   }
 
-  &__flat-btn {
-    flex: none;
-    height: 30px;
-    padding: 0 8px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--a-ink);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    white-space: nowrap;
-    cursor: pointer;
-
-    &:hover:not(:disabled) {
-      background: var(--settings-wash);
-    }
-
-    &:disabled {
-      opacity: 0.45;
-      cursor: default;
-    }
-  }
-
-  &__act-sep {
-    flex: none;
-    width: 1px;
-    height: 14px;
-    background: var(--settings-rule);
-  }
-
   &__upd-text {
     font-size: 12px;
     font-weight: 700;

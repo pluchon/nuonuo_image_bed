@@ -1,44 +1,26 @@
-import { computed, defineComponent, ref, watch } from 'vue'
-import type { AutoSnapshotVO, RestoreBackupDTO } from '@shared/api'
-import { listSnapshots, restoreBackup } from '@/api/system'
+import { computed, defineComponent, ref } from 'vue'
+import type { RestoreBackupDTO } from '@shared/api'
+import { restoreBackup } from '@/api/system'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
 import AppToast from '@/components/feedback/AppToast.vue'
 import NonoArt from '@/components/nono/NonoArt.vue'
 import { useBootStore } from '@/stores/boot'
 import { useToastStore } from '@/stores/toast'
 
-// 图库数据打不开：诺诺占位、标题、“重试”按钮，数据损坏时提供快照或备份文件恢复
+// 图库数据打不开：诺诺占位、标题、“重试”按钮，数据损坏时提供从备份文件恢复
 export default defineComponent({
   name: 'DbErrorView',
   components: { NonoArt, ConfirmDialog, AppToast },
   setup() {
     const boot = useBootStore()
     const toast = useToastStore()
-    const snapshots = ref<AutoSnapshotVO[]>([])
-    const snapshotsLoaded = ref(false)
     const restoreAsk = ref<RestoreBackupDTO | null>(null)
     const restoreBusy = ref(false)
 
     const isBroken = computed(() => boot.db === 'BROKEN')
-    const latestSnapshot = computed(() => snapshots.value[0] ?? null)
     const busy = computed(() => boot.retrying || restoreBusy.value)
     const title = computed(() =>
       boot.db === 'LOCKED' ? '图库数据被占用，暂时打不开' : '图库数据损坏，暂时打不开'
-    )
-
-    watch(
-      () => boot.db,
-      async (db) => {
-        if (db === 'BROKEN' && !snapshotsLoaded.value) {
-          snapshotsLoaded.value = true
-          try {
-            snapshots.value = await listSnapshots()
-          } catch {
-            snapshots.value = []
-          }
-        }
-      },
-      { immediate: true }
     )
 
     const onRetry = (): void => {
@@ -92,7 +74,6 @@ export default defineComponent({
       boot,
       title,
       isBroken,
-      latestSnapshot,
       busy,
       restoreAsk,
       restoreBusy,

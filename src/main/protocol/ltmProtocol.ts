@@ -17,8 +17,10 @@ const FILE_ID = /^[1-9][0-9]{0,15}$/
 export const THUMB_CACHE_MAX_BYTES = THUMB_CACHE_POLICY.maxBytes
 export const THUMB_CACHE_MAX_ENTRIES = THUMB_CACHE_POLICY.maxEntries
 export const THUMB_CACHE_MAX_SINGLE_BYTES = THUMB_CACHE_POLICY.maxSingleBytes
+// 自定义背景图内存缓存上限：仅保留当前 1 条且不超过 4 MiB（文件名含时间戳，内容不可变）
+export const BACKGROUND_CACHE_MAX_SINGLE_BYTES = 4 * 1024 * 1024
 
-const THUMB_RESPONSE_HEADERS = {
+const IMMUTABLE_WEBP_HEADERS = {
   'Content-Type': 'image/webp',
   'Cache-Control': 'public, max-age=31536000, immutable'
 } as const
@@ -30,11 +32,40 @@ const inFlightReads = new Map<string, Promise<Uint8Array | null>>()
 let thumbCacheBytes = 0
 let cacheEpoch = 0
 
-function createCachedThumbResponse(buf: Uint8Array): Response {
+let backgroundCache: { name: string; bytes: Uint8Array } | null = null
+const inFlightBackgroundReads = new Map<string, Promise<Uint8Array | null>>()
+let backgroundCacheEpoch = 0
+
+function createCachedImageResponse(buf: Uint8Array): Response {
   return new Response(new Uint8Array(buf), {
     status: 200,
-    headers: THUMB_RESPONSE_HEADERS
+    headers: IMMUTABLE_WEBP_HEADERS
   })
+}
+
+function dedupedRead(
+  inFlight: Map<string, Promise<Uint8Array | null>>,
+  filePath: string,
+  reader: ThumbReader,
+  onLoaded: (bytes: Uint8Array) => void
+): Promise<Uint8Array | null> {
+  let pending = inFlight.get(filePath)
+  if (!pending) {
+    pending = Promise.resolve()
+      .then(() => reader(filePath))
+      .then((bytes) => {
+        onLoaded(bytes)
+        return bytes
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (inFlight.get(filePath) === pending) {
+          inFlight.delete(filePath)
+        }
+      })
+    inFlight.set(filePath, pending)
+  }
+  return pending
 }
 
 function setThumbCache(name: string, bytes: Uint8Array): void {
@@ -58,11 +89,19 @@ function setThumbCache(name: string, bytes: Uint8Array): void {
   }
 }
 
+/** 清空自定义背景协议内存缓存。 */
+export function clearBackgroundProtocolCache(): void {
+  backgroundCacheEpoch++
+  backgroundCache = null
+  inFlightBackgroundReads.clear()
+}
+
 export function clearThumbProtocolCache(): void {
   cacheEpoch++
   thumbCache.clear()
   inFlightReads.clear()
   thumbCacheBytes = 0
+  clearBackgroundProtocolCache()
 }
 
 export async function handleThumbRequest(
@@ -77,33 +116,44 @@ export async function handleThumbRequest(
   if (hit) {
     thumbCache.delete(name)
     thumbCache.set(name, hit)
-    return createCachedThumbResponse(hit)
+    return createCachedImageResponse(hit)
   }
   const filePath = join(thumbsDir, name)
-  let pending = inFlightReads.get(filePath)
-  if (!pending) {
-    const epoch = cacheEpoch
-    pending = Promise.resolve()
-      .then(() => reader(filePath))
-      .then((bytes) => {
-        if (epoch === cacheEpoch) {
-          setThumbCache(name, bytes)
-        }
-        return bytes
-      })
-      .catch(() => null)
-      .finally(() => {
-        if (inFlightReads.get(filePath) === pending) {
-          inFlightReads.delete(filePath)
-        }
-      })
-    inFlightReads.set(filePath, pending)
-  }
-  const bytes = await pending
+  const epoch = cacheEpoch
+  const bytes = await dedupedRead(inFlightReads, filePath, reader, (loaded) => {
+    if (epoch === cacheEpoch) {
+      setThumbCache(name, loaded)
+    }
+  })
   if (!bytes) {
     return new Response('Not Found', { status: 404 })
   }
-  return createCachedThumbResponse(bytes)
+  return createCachedImageResponse(bytes)
+}
+
+/** 处理 ltm://bg/{name} 背景请求：按文件名单条（≤4 MiB）内存缓存并附带 immutable 强缓存头。 */
+export async function handleBackgroundRequest(
+  backgroundsDir: string,
+  name: string,
+  reader: ThumbReader = (filePath) => readFile(filePath)
+): Promise<Response> {
+  if (!CUSTOM_BACKGROUND_NAME.test(name)) {
+    return new Response('Not Found', { status: 404 })
+  }
+  if (backgroundCache && backgroundCache.name === name) {
+    return createCachedImageResponse(backgroundCache.bytes)
+  }
+  const filePath = join(backgroundsDir, name)
+  const epoch = backgroundCacheEpoch
+  const bytes = await dedupedRead(inFlightBackgroundReads, filePath, reader, (loaded) => {
+    if (epoch === backgroundCacheEpoch && loaded.byteLength <= BACKGROUND_CACHE_MAX_SINGLE_BYTES) {
+      backgroundCache = { name, bytes: new Uint8Array(loaded) }
+    }
+  })
+  if (!bytes) {
+    return new Response('Not Found', { status: 404 })
+  }
+  return createCachedImageResponse(bytes)
 }
 
 // 按文件 id 找原图的绝对路径（不在图库里返回 null）
@@ -139,10 +189,9 @@ export function handleLtmProtocol(thumbsDir: string, backgroundsDir: string, res
     if (url.host === 'thumb') {
       return handleThumbRequest(thumbsDir, name)
     }
-    // 自定义背景图：只认应用自己生成的文件名；整张读进内存再给（不留文件句柄，换图时旧图马上能删）
-    if (url.host === 'bg' && CUSTOM_BACKGROUND_NAME.test(name)) {
-      const bytes = await readFile(join(backgroundsDir, name)).catch(() => null)
-      return bytes ? new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/webp' } }) : new Response('Not Found', { status: 404 })
+    // 自定义背景图：只认应用自己生成的时间戳文件名；整张读进内存并单条缓存（不留文件句柄，换图时旧图马上能删）
+    if (url.host === 'bg') {
+      return handleBackgroundRequest(backgroundsDir, name)
     }
     if (url.host === 'file' && FILE_ID.test(name)) {
       // 文件不见了、目录离线时 net.fetch 会一直挂着，先确认文件在，读失败也回 404，界面才能退回缩略图

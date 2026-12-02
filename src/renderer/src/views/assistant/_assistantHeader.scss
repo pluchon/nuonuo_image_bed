@@ -67,11 +67,11 @@
     box-sizing: border-box;
     padding: 6px;
     border-radius: 16px;
-    background: var(--ai-menu-bg);
-    backdrop-filter: var(--ai-menu-blur);
-    -webkit-backdrop-filter: var(--ai-menu-blur);
-    border: 1px solid var(--ai-menu-line);
-    box-shadow: var(--ai-menu-shadow);
+    background: var(--look-pop-bg);
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    border: 1px solid var(--look-edge);
+    box-shadow: var(--look-pop-shadow);
   }
 
   &__hist {
@@ -86,15 +86,14 @@
     height: 12px;
     box-sizing: border-box;
     background: var(--look-pop-caret-bg);
-    backdrop-filter: var(--ai-menu-blur);
-    -webkit-backdrop-filter: var(--ai-menu-blur);
     transform: rotate(45deg);
+    pointer-events: none;
 
     &--up {
-      top: -6px;
+      top: -5px;
       right: 11px;
-      border-left: 1px solid var(--ai-menu-line);
-      border-top: 1px solid var(--ai-menu-line);
+      border-left: 1px solid var(--look-edge);
+      border-top: 1px solid var(--look-edge);
       clip-path: polygon(0 0, 100% 0, 0 100%);
     }
 
@@ -106,15 +105,15 @@
 
     &--down {
       left: 18px;
-      bottom: -6px;
-      border-right: 1px solid var(--ai-menu-line);
-      border-bottom: 1px solid var(--ai-menu-line);
+      bottom: -5px;
+      border-right: 1px solid var(--look-edge);
+      border-bottom: 1px solid var(--look-edge);
       clip-path: polygon(100% 0, 100% 100%, 0 100%);
     }
 
     &--memory {
       left: 50%;
-      bottom: -6px;
+      bottom: -5px;
       margin-left: -6px;
       border-right: 1px solid var(--look-edge);
       border-bottom: 1px solid var(--look-edge);
@@ -201,7 +200,7 @@
     box-sizing: border-box;
     border-radius: 12px;
     border: 1.5px solid var(--a);
-    background: var(--c-surface);
+    background: var(--look-field-bg);
   }
 
   &__rename-input {
@@ -217,11 +216,6 @@
   &__ctx {
     z-index: 25;
     width: 152px;
-    background: var(--look-pop-bg);
-    backdrop-filter: var(--look-pop-blur);
-    -webkit-backdrop-filter: var(--look-pop-blur);
-    border-color: var(--look-edge);
-    box-shadow: var(--look-pop-shadow);
   }
 
   &__mi {
@@ -278,7 +272,7 @@
     display: block;
     height: 1px;
     margin: 4px 8px;
-    background: var(--a-line2);
+    background: var(--look-rule);
   }
 
   // ===== 没连上云端 =====

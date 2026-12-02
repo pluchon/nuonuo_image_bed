@@ -1,6 +1,6 @@
-import { computed, ref } from 'vue'
-import type { AutoSnapshotVO, DataInfoVO, RestoreBackupDTO } from '@shared/api'
-import { cleanCache, exportBackup, fetchDataInfo, listSnapshots, openDataDir, restoreBackup } from '@/api/system'
+import { ref } from 'vue'
+import type { DataInfoVO, RestoreBackupDTO } from '@shared/api'
+import { cleanCache, exportBackup, fetchDataInfo, openDataDir, restoreBackup } from '@/api/system'
 import type { useGalleryStore } from '@/stores/gallery'
 import type { useLibraryStore } from '@/stores/library'
 import type { useSettingsStore } from '@/stores/settings'
@@ -31,7 +31,6 @@ export function useSettingsBackup(opts: UseSettingsBackupOptions) {
   const { settings, library, tags, gallery, toast, fail } = opts
 
   const info = ref<DataInfoVO | null>(null)
-  const snapshots = ref<AutoSnapshotVO[]>([])
   const busy = ref(false)
   const restoreAsk = ref<RestoreBackupDTO | null>(null)
   const restoreBusy = ref(false)
@@ -43,16 +42,6 @@ export function useSettingsBackup(opts: UseSettingsBackupOptions) {
       fail(err)
     }
   }
-
-  const loadSnapshots = async (): Promise<void> => {
-    try {
-      snapshots.value = await listSnapshots()
-    } catch {
-      snapshots.value = []
-    }
-  }
-
-  const latestSnapshot = computed(() => snapshots.value[0] ?? null)
 
   const onOpenData = (): void => {
     openDataDir().catch(fail)
@@ -103,8 +92,8 @@ export function useSettingsBackup(opts: UseSettingsBackupOptions) {
       const restored = await restoreBackup(dto)
       restoreAsk.value = null
       if (!restored) return
-      await Promise.all([settings.load(), library.load(), tags.load(), gallery.load(), loadInfo(), loadSnapshots()])
-      toast.show('已从备份恢复图库数据')
+      await Promise.all([settings.load(), library.load(), tags.load(), gallery.load(), loadInfo()])
+      toast.show('已恢复备份')
     } catch (err) {
       restoreAsk.value = null
       fail(err)
@@ -115,13 +104,10 @@ export function useSettingsBackup(opts: UseSettingsBackupOptions) {
 
   return {
     info,
-    snapshots,
-    latestSnapshot,
     busy,
     restoreAsk,
     restoreBusy,
     loadInfo,
-    loadSnapshots,
     onOpenData,
     onClean,
     onBackup,

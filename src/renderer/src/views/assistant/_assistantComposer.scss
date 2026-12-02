@@ -29,7 +29,7 @@
     box-sizing: border-box;
 
     & + & {
-      border-top: 1px solid var(--look-edge);
+      border-top: 1px solid var(--look-rule);
     }
   }
 
@@ -148,11 +148,11 @@
     box-sizing: border-box;
     padding: 6px;
     border-radius: 16px;
-    background: var(--ai-menu-bg);
-    backdrop-filter: var(--ai-menu-blur);
-    -webkit-backdrop-filter: var(--ai-menu-blur);
-    border: 1px solid var(--ai-menu-line);
-    box-shadow: var(--ai-menu-shadow);
+    background: var(--look-pop-bg);
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    border: 1px solid var(--look-edge);
+    box-shadow: var(--look-pop-shadow);
   }
 
   &__kbd {

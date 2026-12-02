@@ -1,8 +1,8 @@
-import { IpcChannel, type AddTagDTO, type CreateTagDTO, type FolderRefDTO, type GalleryQueryDTO, type SaveTagDTO } from '@shared/api'
+import { IpcChannel, type AddTagDTO, type CreateTagDTO, type DuplicateFindOptionsDTO, type FolderRefDTO, type GalleryQueryDTO, type SaveTagDTO } from '@shared/api'
 import { BizError } from '../common/bizError'
 import type { DataPaths } from '../config/paths'
 import { deleteImageFiles, deleteImages, undoDelete } from '../services/fileOps/fileOpsService'
-import { findDuplicates } from '../services/duplicateService'
+import { findDuplicates, invalidateDuplicateCache, pruneDuplicateCache } from '../services/duplicateService'
 import { createFolder, deleteCategoryFolder, removeSource, renameCategoryFolder } from '../services/fileOps/folderOpsService'
 import { startNativeDrag } from '../services/fileOps/nativeDragService'
 import { copyImages, moveImages, undoTransfer } from '../services/fileOps/transferService'
@@ -76,9 +76,9 @@ export function registerGalleryIpc(paths: DataPaths): void {
     void prioritizeRating(imageId).catch(() => undefined)
     return getImageDetail(imageId)
   })
-  handle(IpcChannel.galleryFindDuplicates, async () => {
+  handle(IpcChannel.galleryFindDuplicates, async (_event, options?: DuplicateFindOptionsDTO) => {
     requireDatabase()
-    return findDuplicates()
+    return findDuplicates(options)
   })
   handle(IpcChannel.fileShowInFolder, async (_event, fileId: number) => {
     requireDatabase()
@@ -142,15 +142,24 @@ export function registerGalleryIpc(paths: DataPaths): void {
   })
   handle(IpcChannel.fileDelete, async (_event, query: GalleryQueryDTO, imageIds: number[]) => {
     requireDatabase()
-    return deleteImages(query, imageIds)
+    const result = await deleteImages(query, imageIds)
+    invalidateDuplicateCache()
+    return result
   })
   handle(IpcChannel.fileDeleteFiles, async (_event, fileIds: number[]) => {
     requireDatabase()
-    return deleteImageFiles(fileIds)
+    const result = await deleteImageFiles(fileIds)
+    if (result.skipped > 0) {
+      invalidateDuplicateCache()
+    } else {
+      pruneDuplicateCache(fileIds)
+    }
+    return result
   })
   handle(IpcChannel.fileUndoDelete, async (_event, batchId: number) => {
     requireDatabase()
     await undoDelete(batchId)
+    invalidateDuplicateCache()
   })
   handle(IpcChannel.fileTransferRoots, async () => {
     requireDatabase()

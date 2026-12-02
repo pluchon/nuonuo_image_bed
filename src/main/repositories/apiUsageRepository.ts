@@ -1,4 +1,5 @@
 import { and, asc, desc, eq, isNull } from 'drizzle-orm'
+import { bumpUsageStatsVersion } from '../common/readCache'
 import { getDatabase } from '../db/client'
 import { apiUsage } from '../db/schema'
 
@@ -49,6 +50,7 @@ export type ApiUsageEntity = typeof apiUsage.$inferSelect
 export async function insertApiUsage(row: ApiUsageInsert): Promise<void> {
   const { db } = getDatabase()
   await db.insert(apiUsage).values(row)
+  bumpUsageStatsVersion()
 }
 
 // 查询近期成功的实时推理。百炼批量推理不支持上下文缓存。

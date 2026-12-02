@@ -68,12 +68,10 @@
                 aria-label="选择这张图"
                 @click.stop="gallery.toggle(t.id)"
               >{{ gallery.isSelected(t.id) ? '✓' : '' }}</span>
-              <div
-                class="tile__img"
-                :class="{ 'tile__img--offline': item(t.id).offline }"
-              >
+              <div class="tile__img">
                 <img
                   v-if="item(t.id).thumb === 'READY'"
+                  :key="item(t.id).hash"
                   class="tile__pic"
                   :class="{ 'tile__pic--masked': masked(t.id) }"
                   :src="thumbUrl(item(t.id).hash)"
@@ -81,13 +79,15 @@
                   loading="lazy"
                   decoding="async"
                   draggable="false"
+                  @error="onThumbError"
                 />
-                <span v-if="item(t.id).thumb === 'PENDING' && !item(t.id).missing" class="tile__shim" role="img" aria-label="缩略图生成中" />
+                <span v-if="item(t.id).thumb === 'PENDING' && !item(t.id).missing && !item(t.id).offline" class="tile__shim" role="img" aria-label="缩略图生成中" />
                 <span v-if="look.isActive(t.id)" class="tile__refreshing" role="status" aria-label="重新识别中">
                   <span class="tile__spinner" />
                 </span>
-                <span v-if="item(t.id).missing" class="tile__bad tile__bad--missing">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M9.5 12.5l5 5M14.5 12.5l-5 5" /></svg>文件不见了
+                <span v-if="item(t.id).missing || item(t.id).offline" class="tile__missing">
+                  <svg class="tile__missing-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5M12 16.5h.01M10.3 3.9L2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /></svg>
+                  <span class="tile__missing-text">源文件已丢失</span>
                 </span>
                 <span v-else-if="item(t.id).thumb === 'FAILED'" class="tile__bad">
                   <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3zM3 15l5-5 4 4M14 12l2-2 5 5M8 3l2 4M16 21l-2-4" /></svg>无法预览

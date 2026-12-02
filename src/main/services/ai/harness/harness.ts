@@ -57,8 +57,8 @@ function buildSessionState(shownImages: ToolEnv['shownImages']): string | undefi
   const recent = shownImages
     .filter((img): img is { id: number; name: string } => typeof img.name === 'string' && img.name.length > 0)
     .slice(0, 6)
-  const sample = recent.length ? `；近期非 R-18 图片：${recent.map((img) => `#${img.id}「${img.name}」`).join('、')}` : ''
-  return `[会话状态] 本段对话已展示过 ${shownImages.length} 张图${sample}。若用户说“还有其他的吗”“换几张”“看过了”“再找别的”等想看没展示过的图，调用 search_images 时请设 excludeShown: true。`
+  const sample = recent.length ? `: ${recent.map((img) => `#${img.id}「${img.name}」`).join(', ')}` : ''
+  return `shown(${shownImages.length})${sample}`
 }
 
 function createTimeline(stateRef: { current: HarnessState }, onStream?: StreamCallback) {

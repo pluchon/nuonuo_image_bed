@@ -3,10 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  BACKGROUND_CACHE_MAX_SINGLE_BYTES,
   THUMB_CACHE_MAX_BYTES,
   THUMB_CACHE_MAX_ENTRIES,
   THUMB_CACHE_MAX_SINGLE_BYTES,
+  clearBackgroundProtocolCache,
   clearThumbProtocolCache,
+  handleBackgroundRequest,
   handleThumbRequest
 } from '../../src/main/protocol/ltmProtocol'
 
@@ -232,5 +235,69 @@ describe('ltm://thumb 协议内存 LRU 缓存', () => {
       expect(r.status).toBe(200)
       expect((await r.arrayBuffer()).byteLength).toBe(bigBytes.byteLength)
     }
+  })
+})
+
+describe('ltm://bg 自定义背景协议单条内存缓存', () => {
+  beforeEach(() => {
+    clearBackgroundProtocolCache()
+  })
+
+  afterEach(() => {
+    clearBackgroundProtocolCache()
+  })
+
+  it('有效时间戳背景首次读盘并带 immutable 头，二次命中不读盘；切换背景保留最新单条', async () => {
+    const bg1 = 'custom-1700000000001.webp'
+    const bg2 = 'custom-1700000000002.webp'
+    const p1 = new Uint8Array([1, 2, 3, 4])
+    const p2 = new Uint8Array([5, 6, 7, 8])
+    const reader = vi.fn(async (filePath: string) => (filePath.endsWith(bg1) ? p1 : p2))
+
+    const r1 = await handleBackgroundRequest('/bgs', bg1, reader)
+    expect(r1.status).toBe(200)
+    expect(r1.headers.get('Content-Type')).toBe('image/webp')
+    expect(r1.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable')
+    expect(new Uint8Array(await r1.arrayBuffer())).toEqual(p1)
+    expect(reader).toHaveBeenCalledTimes(1)
+
+    const r1Hit = await handleBackgroundRequest('/bgs', bg1, reader)
+    expect(r1Hit.status).toBe(200)
+    expect(reader).toHaveBeenCalledTimes(1)
+
+    // 切换到新背景后只保留最新 1 条，回退旧背景会重新读盘
+    const r2 = await handleBackgroundRequest('/bgs', bg2, reader)
+    expect(r2.status).toBe(200)
+    expect(new Uint8Array(await r2.arrayBuffer())).toEqual(p2)
+    expect(reader).toHaveBeenCalledTimes(2)
+
+    await handleBackgroundRequest('/bgs', bg1, reader)
+    expect(reader).toHaveBeenCalledTimes(3)
+  })
+
+  it('超过 4 MiB 的背景跳过缓存；非法文件名返回 404；clearThumbProtocolCache 一并清理背景缓存', async () => {
+    expect(BACKGROUND_CACHE_MAX_SINGLE_BYTES).toBe(4 * 1024 * 1024)
+    const bigName = 'custom-1700000000010.webp'
+    const bigReader = vi.fn(async () => new Uint8Array(BACKGROUND_CACHE_MAX_SINGLE_BYTES + 1).fill(3))
+
+    const b1 = await handleBackgroundRequest('/bgs', bigName, bigReader)
+    const b2 = await handleBackgroundRequest('/bgs', bigName, bigReader)
+    expect(b1.status).toBe(200)
+    expect(b2.status).toBe(200)
+    expect(bigReader).toHaveBeenCalledTimes(2)
+
+    const invalid = await handleBackgroundRequest('/bgs', 'not-custom.webp', bigReader)
+    expect(invalid.status).toBe(404)
+    expect(bigReader).toHaveBeenCalledTimes(2)
+
+    const validName = 'custom-1700000000020.webp'
+    const validReader = vi.fn(async () => new Uint8Array([9, 9, 9]))
+    await handleBackgroundRequest('/bgs', validName, validReader)
+    await handleBackgroundRequest('/bgs', validName, validReader)
+    expect(validReader).toHaveBeenCalledTimes(1)
+
+    clearThumbProtocolCache()
+    await handleBackgroundRequest('/bgs', validName, validReader)
+    expect(validReader).toHaveBeenCalledTimes(2)
   })
 })

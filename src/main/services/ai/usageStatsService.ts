@@ -23,6 +23,11 @@ function chatRatesForModel(model: string | null | undefined): {
     cachedInputDiscount: MODEL_PRICING.cachedInputDiscount
   }
 }
+import {
+  getCachedUsageStats,
+  getUsageStatsVersion,
+  setCachedUsageStats
+} from '../../common/readCache'
 import { findAllActiveApiUsage, type ActiveApiUsageRow } from '../../repositories/apiUsageRepository'
 import { readSetting } from '../../repositories/appSettingRepository'
 
@@ -135,6 +140,12 @@ function evaluateRow(row: ActiveApiUsageRow): RowMetrics {
 }
 
 export async function getAiUsageStats(now = new Date()): Promise<AiUsageStatsVO> {
+  const dateKey = localDateKey(now)
+  const cached = getCachedUsageStats(dateKey)
+  if (cached) {
+    return cached
+  }
+  const statsVersion = getUsageStatsVersion()
   const [rows, localHitsSetting] = await Promise.all([
     findAllActiveApiUsage(),
     readSetting<number>(AI_SETTING_KEYS.localHits)
@@ -358,7 +369,7 @@ export async function getAiUsageStats(now = new Date()): Promise<AiUsageStatsVO>
     { key: 'costSaved', label: '费用节省', value: savedPct, display: `${savedPct.toFixed(1)}%` }
   ]
 
-  return {
+  const result: AiUsageStatsVO = {
     summary: {
       totalTokens,
       inputTokens,
@@ -389,4 +400,8 @@ export async function getAiUsageStats(now = new Date()): Promise<AiUsageStatsVO>
     byKind,
     radar
   }
+  if (getUsageStatsVersion() === statsVersion) {
+    setCachedUsageStats(dateKey, result)
+  }
+  return result
 }

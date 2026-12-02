@@ -119,7 +119,7 @@ export async function historyTurns(history: AiMessageEntity[], currentIncludeR18
   return { turns, previousResults }
 }
 
-// 第④层：当前时间、范围、是否包含 R-18、检索到的记忆、动态情景提示，以 <context> 区块挂在当轮 user 消息头部
+// 第④层：只放客观紧凑键值事实与动态状态，以 <context> 区块挂在当轮 user 消息头部
 export function buildTurnTail(
   text: string,
   scope: string | null,
@@ -132,25 +132,22 @@ export function buildTurnTail(
   const pad = (n: number): string => String(n).padStart(2, '0')
   const time = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`
   const scopeDesc = scope ? `「${scope}」` : cues?.includeOrganized ? '全部类目录与已整理图片' : '全部类目录'
-  const contextLines: string[] = [`当前时间 ${time}。图库工具范围为${scopeDesc}，${includeR18 ? '包含' : '不包含'} R-18。`]
+  const contextLines: string[] = [`time=${time} | scope=${scopeDesc} | r18=${includeR18 ? 'on' : 'off'}`]
   if (memories.length) {
-    contextLines.push(`[软件附注] 记得的偏好：\n${memories.map((m) => `- ${m}`).join('\n')}`)
+    contextLines.push(`prefs:\n${memories.map((m) => `- ${m}`).join('\n')}`)
   }
   if (sessionState) {
     contextLines.push(sessionState)
-  }
-  if (cues?.isFirstTurn) {
-    contextLines.push('[新对话开场] 以上示范仅用于定调口语节奏，下面才是用户刚发来的第一句真实消息，切勿把示范内容当成用户刚刚说过的话。')
   }
   const anchor = buildPersonaCue({ compacted: cues?.compacted, turnCount: cues?.turnCount })
   if (anchor) {
     contextLines.push(anchor)
   }
   if (cues?.previousInterrupted) {
-    contextLines.push('[情景] 上一轮在半途被主人打断，直接顺着新指示接上，不道歉，不重复刚才已经试过的同参数查询。')
+    contextLines.push('prev_interrupted=true')
   }
   if (cues?.addedTags?.length) {
-    contextLines.push(`[图库最新变更] 新增可用标签（${cues.includeOrganized ? '类目录与已整理' : '类目录已确认'}）：${cues.addedTags.join('、')}`)
+    contextLines.push(`new_tags=${cues.addedTags.join(',')}`)
   }
   const userTextWithContext = `<context>\n${contextLines.join('\n')}\n</context>\n\n${text}`
   const userMessage: PromptMessage = cues?.imageUrls?.length

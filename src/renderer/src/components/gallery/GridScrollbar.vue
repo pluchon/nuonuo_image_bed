@@ -2,7 +2,11 @@
   <div
     v-show="visible"
     class="grid-scroll"
-    :class="{ 'grid-scroll--active': active, 'grid-scroll--drag': dragging }"
+    :class="{
+      'grid-scroll--active': active,
+      'grid-scroll--drag': dragging,
+      'grid-scroll--decorated': decorated
+    }"
     role="scrollbar"
     aria-orientation="vertical"
     aria-label="滚动图片列表"
@@ -14,6 +18,7 @@
     @pointerenter="hover = true"
     @pointerleave="hover = false"
   >
+    <span v-if="decorated" class="grid-scroll__track" aria-hidden="true" />
     <span
       class="grid-scroll__thumb"
       :style="{ height: `${thumbH}px`, transform: `translate3d(0, ${thumbY}px, 0)` }"

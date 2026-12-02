@@ -344,6 +344,10 @@ export interface DuplicateScanVO {
   reclaimableBytes: number
 }
 
+export interface DuplicateFindOptionsDTO {
+  force?: boolean
+}
+
 // 名字最多几个字、每张图最多几个标签、筛选最多选几个
 export const NAME_MAX = 15
 export const TAGS_PER_IMAGE = 15
