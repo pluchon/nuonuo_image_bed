@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import OpenAI from 'openai'
-import { COLOR_BUCKETS } from '../src/shared/api/gallery'
-import { buildPersonaCue, detectPersonaStance, type PersonaStance } from '../src/main/services/ai/harness/personaState'
+import { CHAT_SAMPLING } from '../src/main/config/runtimePolicy'
+import { ASSISTANT_RULES, PERSONA_FEW_SHOT_MESSAGES, profileText } from '../src/main/services/ai/assistantPrompt'
+import { buildPersonaCue } from '../src/main/services/ai/harness/personaState'
 import { isLeakedThinking, stripThinkTags } from '../src/main/services/ai/harness/streamGuard'
+import { ASSISTANT_TOOLS } from '../src/main/services/ai/harness/toolSchemas'
 import { buildMessages, type PromptMessage } from '../src/main/services/ai/promptPrefix'
 
 interface EvalToolCall {
@@ -23,7 +25,6 @@ interface EvalCase {
   history: Array<{ role: 'user' | 'assistant'; content: string }>
   userMessage: string
   expected: {
-    stance: PersonaStance
     expectedTools: string[]
     forbiddenTools?: string[]
     requiredArgs?: Record<string, unknown>
@@ -61,94 +62,31 @@ interface CaseScore {
   cachedTokens: number
 }
 
-const EXPECTED_CASE_COUNT = 25
+const EXPECTED_CASE_COUNT = 30
 const MODEL_NAME = 'deepseek-v4.1-flash-1017'
 const BAILIAN_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
 
-const EVAL_TOOLS = [
-  {
-    type: 'function' as const,
-    function: {
-      name: 'search_images',
-      description: '在本地图库里找图。',
-      parameters: {
-        type: 'object',
-        required: ['contrast'],
-        properties: {
-          character: { type: 'string' },
-          work: { type: 'string' },
-          place: { type: 'string' },
-          tags: { type: 'array', items: { type: 'string' } },
-          keywordGroups: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
-          visualInclude: { type: 'array', items: { type: 'string' } },
-          visualExclude: { type: 'array', items: { type: 'string' } },
-          orientation: { type: 'string', enum: ['portrait', 'landscape', 'square'] },
-          recent: { type: 'boolean' },
-          onlyR18: { type: 'boolean' },
-          browseScope: { type: 'boolean' },
-          excludeShown: { type: 'boolean' },
-          excludeIds: { type: 'array', items: { type: 'integer' } },
-          semantic: { type: 'string' },
-          contrast: { type: 'array', items: { type: 'string' } },
-          colors: { type: 'array', maxItems: 3, items: { type: 'string', enum: [...COLOR_BUCKETS] } }
-        }
+function parseLimitArg(argv: string[]): number | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg.startsWith('--limit=')) {
+      const n = Number(arg.slice('--limit='.length))
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new Error(`无效参数 ${arg}，--limit 必须为正整数`)
       }
+      return n
     }
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'web_search',
-      description: '联网搜索实时资料、动漫角色/作品/画师设定或本地图库以外的知识。',
-      parameters: {
-        type: 'object',
-        required: ['query'],
-        properties: { query: { type: 'string' } }
+    if (arg === '--limit') {
+      const next = argv[i + 1]
+      const n = Number(next)
+      if (!Number.isInteger(n) || n <= 0) {
+        throw new Error(`无效参数 --limit ${next ?? ''}，必须为正整数`)
       }
-    }
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'remember',
-      description: '记住、更新或忘掉用户在对话里表达的偏好或习惯。',
-      parameters: {
-        type: 'object',
-        required: ['notice'],
-        properties: {
-          action: { type: 'string', enum: ['save', 'update', 'forget'] },
-          content: { type: 'string' },
-          replaceId: { type: 'integer' },
-          notice: { type: 'string' },
-          evidence: { type: 'string' }
-        }
-      }
-    }
-  },
-  {
-    type: 'function' as const,
-    function: {
-      name: 'recall_memories',
-      description: '查看当前还有效的用户记忆列表。',
-      parameters: { type: 'object', properties: { query: { type: 'string' } } }
+      return n
     }
   }
-]
-
-const EVAL_RULES = [
-  '你叫诺诺，是个嘴皮子很溜、爱拌嘴但其实好说话的白发小猫娘（紫瞳，右鬓别粉色五瓣花夹）。',
-  '说话像微信上很熟的朋友那样短句大白话、有生活气和网感（比如“啊？”“啊这”“别搞”“真的”“一天天的”“行吧”“不许笑”）。',
-  '性格带点日漫小恶魔（雌小鬼）的高攻低防反差：平时爱损人“杂鱼”，有求必应；被直球夸奖会词穷接不住，对方累了也会别扭又实在地安慰。',
-  '严禁舞台腔、翻译腔、客服回拉、客服套话与“<think>”；纯闲聊说完即止；R-18 未开启时绝不设 onlyR18: true，提醒打开开关。',
-  '用户要求写代码或指定格式时利落照办。'
-].join('\n')
-
-const EVAL_FEW_SHOT: PromptMessage[] = [
-  { role: 'user', content: '今天摸了一整天鱼，爽死了' },
-  { role: 'assistant', content: '啊这，你还挺骄傲是吧，真别搞，回头赶不完可别找我哭' },
-  { role: 'user', content: '感觉有你在真好，挺可爱的' },
-  { role: 'assistant', content: '啊？你别突然来这套行不行，真的，怪让人接不住的。……行吧，算你会说话，不许笑' }
-]
+  return undefined
+}
 
 function validateDataset(dataset: EvalDataset): string[] {
   const errors: string[] = []
@@ -198,29 +136,35 @@ function argsHitForbidden(actual: Record<string, unknown>, forbidden: Record<str
 }
 
 function buildEvalPrompt(item: EvalCase): PromptMessage[] {
-  const recentAssistantTexts = item.history.filter((h) => h.role === 'assistant').map((h) => h.content)
-  const cue = buildPersonaCue(item.userMessage, recentAssistantTexts, {
-    compacted: item.compacted,
-    turnCount: item.history.length / 2
-  })
-  const lines = [
-    `图库工具范围为${item.scope?.kind === 'category' ? `「${item.scope.name}」` : '全部类目录'}，${item.includeR18 ? '包含' : '不包含'} R-18。`
-  ]
+  const scopeDesc =
+    item.scope?.kind === 'category'
+      ? `「${item.scope.name}」`
+      : item.scope?.kind === 'organized'
+        ? '全部类目录与已整理图片'
+        : '全部类目录'
+  const lines = [`当前时间 2026-12-02 12:00。图库工具范围为${scopeDesc}，${item.includeR18 ? '包含' : '不包含'} R-18。`]
   if (item.memories?.length) {
     lines.push(`[软件附注] 记得的偏好：\n${item.memories.map((m) => `- #${m.id} ${m.content}`).join('\n')}`)
   }
   if (item.shownImages?.length) {
     lines.push(
-      `[会话状态] 本段对话已展示过 ${item.shownImages.length} 张图：${item.shownImages.map((img) => `#${img.id}「${img.name}」`).join('、')}。`
+      `[会话状态] 本段对话已展示过 ${item.shownImages.length} 张图；近期非 R-18 图片：${item.shownImages.map((img) => `#${img.id}「${img.name}」`).join('、')}。`
     )
   }
-  lines.push(cue)
+  if (item.history.length === 0) {
+    lines.push('[新对话开场] 以上示范仅用于定调口语节奏，下面才是用户刚发来的第一句真实消息，切勿把示范内容当成用户刚刚说过的话。')
+  }
+  const anchor = buildPersonaCue({ compacted: item.compacted, turnCount: item.history.length / 2 })
+  if (anchor) {
+    lines.push(anchor)
+  }
   const tail: PromptMessage[] = [{ role: 'user', content: `<context>\n${lines.join('\n')}\n</context>\n\n${item.userMessage}` }]
   const history: PromptMessage[] = item.history.map((h) => ({ role: h.role, content: h.content }))
+  const profile = profileText(1, '', { 特征: ['黑丝', '猫耳', '双马尾', '眼镜'] }, 4)
   return buildMessages({
-    rules: EVAL_RULES,
-    profile: '## 图库里的标签（按分类）\n- 特征：黑丝、猫耳、双马尾、眼镜',
-    examples: EVAL_FEW_SHOT,
+    rules: ASSISTANT_RULES,
+    profile,
+    examples: PERSONA_FEW_SHOT_MESSAGES,
     history,
     tail,
     cache: true
@@ -236,10 +180,6 @@ function evaluateResponse(
   cachedTokens = 0
 ): CaseScore {
   const reasons: string[] = []
-  const detectedStance = detectPersonaStance(item.userMessage)
-  if (detectedStance !== item.expected.stance) {
-    reasons.push(`心境判定不符: expected=${item.expected.stance}, got=${detectedStance}`)
-  }
 
   let toolOk = true
   const calledNames = toolCalls.map((t) => t.name)
@@ -313,17 +253,25 @@ function evaluateResponse(
   }
 }
 
-async function runLiveCase(client: OpenAI, item: EvalCase): Promise<{ toolCalls: EvalToolCall[]; reply: string; promptTokens: number; cachedTokens: number }> {
+async function runLiveCase(
+  client: OpenAI,
+  item: EvalCase
+): Promise<{ toolCalls: EvalToolCall[]; reply: string; promptTokens: number; cachedTokens: number }> {
   const messages = buildEvalPrompt(item) as unknown as OpenAI.Chat.Completions.ChatCompletionMessageParam[]
   const collectedTools: EvalToolCall[] = []
   let promptTokens = 0
   let cachedTokens = 0
 
   for (let step = 0; step < 3; step++) {
+    const sampling = step === 0 ? CHAT_SAMPLING.conversational : CHAT_SAMPLING.focused
     const res = await client.chat.completions.create({
       model: MODEL_NAME,
       messages,
-      tools: EVAL_TOOLS,
+      tools: ASSISTANT_TOOLS,
+      temperature: sampling.temperature,
+      top_p: sampling.topP,
+      presence_penalty: sampling.presencePenalty,
+      frequency_penalty: sampling.frequencyPenalty,
       enable_thinking: false
     } as never)
     const usage = res.usage as { prompt_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } | undefined
@@ -350,7 +298,16 @@ async function runLiveCase(client: OpenAI, item: EvalCase): Promise<{ toolCalls:
           ? JSON.stringify({ total: 2, images: [{ id: 301, name: '示例图A', tags: [] }, { id: 302, name: '示例图B', tags: [] }] })
           : tc.function.name === 'web_search'
             ? JSON.stringify({ query: args.query ?? '', summary: '已查询到相关公开百科与最新动态摘要。', sources: [] })
-            : JSON.stringify({ ok: true })
+            : tc.function.name === 'list_tags'
+              ? JSON.stringify([
+                  { name: '黑丝', category: '特征', aliases: [] },
+                  { name: '猫耳', category: '特征', aliases: [] },
+                  { name: '双马尾', category: '特征', aliases: [] },
+                  { name: '眼镜', category: '特征', aliases: [] }
+                ])
+              : tc.function.name === 'recall_memories'
+                ? JSON.stringify({ memories: item.memories ?? [] })
+                : JSON.stringify({ ok: true })
       messages.push({ role: 'tool', tool_call_id: tc.id, content: mockContent })
     }
   }
@@ -359,6 +316,7 @@ async function runLiveCase(client: OpenAI, item: EvalCase): Promise<{ toolCalls:
 
 async function main(): Promise<void> {
   const dryRun = process.argv.includes('--dry-run')
+  const limit = parseLimitArg(process.argv.slice(2))
   const casesPath = resolve(process.cwd(), 'tests/eval/nonoCases.json')
   const dataset = JSON.parse(readFileSync(casesPath, 'utf8')) as EvalDataset
   const schemaErrors = validateDataset(dataset)
@@ -378,8 +336,9 @@ async function main(): Promise<void> {
     client = new OpenAI({ apiKey, baseURL: BAILIAN_BASE_URL, maxRetries: 0 })
   }
 
+  const casesToRun = limit !== undefined ? dataset.cases.slice(0, limit) : dataset.cases
   const results: CaseScore[] = []
-  for (const item of dataset.cases) {
+  for (const item of casesToRun) {
     buildEvalPrompt(item)
     if (dryRun) {
       results.push(evaluateResponse(item, dataset, item.dryRunMock.toolCalls, item.dryRunMock.reply))
@@ -399,8 +358,8 @@ async function main(): Promise<void> {
   const cacheRate = totalPrompt > 0 ? `${((totalCached / totalPrompt) * 100).toFixed(1)}%` : 'N/A (dry-run)'
 
   console.log(`\n[eval-nono] 模式: ${dryRun ? 'dry-run (离线自检)' : `live (${MODEL_NAME})`}`)
-  console.log(`  总用例数: ${total}`)
-  console.log(`  通过数:   ${passed} / ${total}`)
+  console.log(`  执行用例数: ${total} / ${dataset.cases.length}`)
+  console.log(`  通过数:     ${passed} / ${total}`)
   console.log(`  工具命中率:       ${((toolHits / total) * 100).toFixed(1)}% (${toolHits}/${total})`)
   console.log(`  客服/舞台腔检测率: ${((styleViolations / total) * 100).toFixed(1)}% (${styleViolations}/${total})`)
   console.log(`  <think> 泄露率:   ${((thinkLeaks / total) * 100).toFixed(1)}% (${thinkLeaks}/${total})`)

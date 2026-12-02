@@ -303,7 +303,7 @@ describe('一键整理：出方案 → 批方案 → 建议 → 采用', () => {
     await resetOrganizeRules()
     const { pg } = getDatabase()
     await pg.exec(`
-      UPDATE ai_job SET status = 'DONE', finished_at = now() WHERE kind = 'LOOK' AND status = 'QUEUED';
+      UPDATE ai_job SET status = 'DONE', finished_at = now() WHERE kind = 'LOOK' AND status IN ('QUEUED', 'CANCELLED');
       INSERT INTO image_tag (image_id, tag_id, source, status) VALUES (4, 2, 'MANUAL', 'ACCEPTED');
     `)
     const beforeLocal = prompts.length
@@ -391,5 +391,133 @@ describe('一键整理：出方案 → 批方案 → 建议 → 采用', () => {
     expect((await pg.query("select 1 from image_ai_result a join image i on i.id=a.image_id where i.content_hash='after-delete' and kind='ORGANIZE'")).rows).toEqual([])
     expect(existsSync(join(library,'选定归档'))).toBe(false)
     await org.cancelOrganize()
+  })
+
+  it('Tier 1 本地即时归类：IDLE 时看图完成即按现有类目录同名/别名零成本生成 dir 建议', async () => {
+    const { resetOrganizeRules } = await import('../../src/main/services/ai/aiPolicy')
+    await resetOrganizeRules()
+    const { pg } = getDatabase()
+    // 清理未完成任务并准备别名目录（类目录已有“风景”，新增标签别名“自然风光” -> “风景”）
+    await pg.exec(`
+      DELETE FROM ai_job;
+      DELETE FROM image_ai_result;
+      INSERT INTO tag_alias (tag_id, name)
+      SELECT id, '自然风光' FROM tag WHERE name = '风景'
+      ON CONFLICT DO NOTHING;
+      INSERT INTO image (content_hash, format, byte_size, thumb_ready, rating, rating_source, is_r18)
+      VALUES ('tier1-alias', 'JPG', 1, 1, 'GENERAL', 'MANUAL', false);
+      INSERT INTO image_file (image_id, root_id, rel_path, mtime)
+      SELECT id, 1, 'tier1-alias.jpg', now() FROM image WHERE content_hash = 'tier1-alias';
+      INSERT INTO image_ai_result (image_id, kind, model, result, field_status)
+      SELECT id, 'IDENTIFY', 'm', '{"name":"海边","character":"","work":"","tags":["自然风光"],"source":"","description":""}', '{"tag:自然风光":"PENDING"}'
+        FROM image WHERE content_hash = 'tier1-alias';
+      INSERT INTO ai_job (kind, image_id, status)
+      SELECT 'LOOK', id, 'DONE' FROM image WHERE content_hash = 'tier1-alias';
+    `)
+
+    const onSuggested = vi.fn()
+    org.configureOrganize({ onState: () => undefined, onSuggested })
+    const beforeCalls = prompts.length
+    expect(org.getOrganizeState().phase).toBe('IDLE')
+
+    org.onLookResult()
+    await vi.waitFor(
+      async () => {
+        const res = await pg.query<{ dir: string }>(
+          `SELECT a.result->>'dir' AS dir
+             FROM image_ai_result a
+             JOIN image i ON i.id = a.image_id
+            WHERE i.content_hash = 'tier1-alias' AND a.kind = 'ORGANIZE' AND a.delete_state = 0`
+        )
+        expect(res.rows).toEqual([{ dir: '风景' }])
+      },
+      { timeout: 5_000 }
+    )
+    expect(onSuggested).toHaveBeenCalled()
+    expect(prompts).toHaveLength(beforeCalls)
+  })
+
+  it('Tier 2 渐进提前规划与统一硬取消：LOOKING 达阈值标 earlyPlanReady，triggerEarlyPlan() 出方案批复后衔接 FOLLOWING 并在取消时联动清空队列', async () => {
+    const { setPipelinePolicy, resetPipelinePolicy } = await import('../../src/main/config/runtimePolicy')
+    const { resetOrganizeRules } = await import('../../src/main/services/ai/aiPolicy')
+    await resetOrganizeRules()
+    const { pg } = getDatabase()
+    await pg.exec(`
+      DELETE FROM ai_job;
+      DELETE FROM image_ai_result;
+      UPDATE image SET is_r18 = true, rating = 'EXPLICIT', rating_source = 'MANUAL' WHERE content_hash IN ('tier1-alias', 'confirmed-new', 'after-delete');
+    `)
+    // 准备 2 张未归类带词已看图 + 1 张仍在队列中的待看图
+    await pg.exec(`
+      INSERT INTO tag (name, category_id) SELECT '星空', id FROM tag_category WHERE name = '主题' ON CONFLICT DO NOTHING;
+      INSERT INTO image (content_hash, format, byte_size, thumb_ready, rating, rating_source, is_r18) VALUES
+        ('early-1', 'JPG', 1, 1, 'GENERAL', 'MANUAL', false),
+        ('early-2', 'JPG', 1, 1, 'GENERAL', 'MANUAL', false),
+        ('early-pending', 'JPG', 1, 1, 'GENERAL', 'MANUAL', false);
+      INSERT INTO image_file (image_id, root_id, rel_path, mtime)
+      SELECT id, 1, content_hash || '.jpg', now() FROM image WHERE content_hash IN ('early-1', 'early-2', 'early-pending');
+      INSERT INTO image_ai_result (image_id, kind, model, result, field_status)
+      SELECT id, 'IDENTIFY', 'm', '{"name":"","character":"","work":"","tags":["星空"],"source":"","description":""}', '{"tag:星空":"PENDING"}'
+        FROM image WHERE content_hash IN ('early-1', 'early-2');
+      INSERT INTO ai_job (kind, image_id, status)
+      SELECT 'LOOK', id, 'DONE' FROM image WHERE content_hash IN ('early-1', 'early-2');
+    `)
+
+    setPipelinePolicy({ earlyPlanMinUncategorized: 2 })
+    try {
+      planReply = '```json\n{"folders":[{"name":"星空图","tags":["星空"]}]}\n```'
+      const st = await org.startOrganize()
+      expect(st.phase).toBe('LOOKING')
+      expect(st.earlyPlanReady).toBe(true)
+
+      // LOOKING 期间还有 1 张待看图时触发提前规划
+      const planningState = await org.triggerEarlyPlan()
+      expect(planningState.phase).toBe('PLANNING')
+      await vi.waitFor(() => expect(org.getOrganizeState().phase).toBe('PLAN_READY'))
+
+      // 批复方案后自然进入 FOLLOWING（因为 early-pending 仍在 QUEUED）
+      const assigned = await org.approveOrganize(org.getOrganizeState().plan!)
+      expect(assigned).toBe(2)
+      expect(org.getOrganizeState().phase).toBe('FOLLOWING')
+
+      // 后续队列里的图看完后，Tier 1 自动分图并结束整理
+      const pendingId = Number((await pg.query<{ id: number }>(`SELECT id FROM image WHERE content_hash = 'early-pending'`)).rows[0].id)
+      await pg.query(`UPDATE ai_job SET status = 'DONE' WHERE image_id = $1`, [pendingId])
+      await pg.query(
+        `INSERT INTO image_ai_result (image_id, kind, model, result, field_status) VALUES ($1, 'IDENTIFY', 'm', '{"name":"","character":"","work":"","tags":["星空"],"source":"","description":""}', '{"tag:星空":"PENDING"}')`,
+        [pendingId]
+      )
+      org.onLookResult()
+      await vi.waitFor(() => expect(org.getOrganizeState().phase).toBe('IDLE'), { timeout: 5_000 })
+      const pendingDir = (await pg.query<{ dir: string }>(`SELECT result->>'dir' AS dir FROM image_ai_result WHERE image_id = $1 AND kind = 'ORGANIZE'`, [pendingId])).rows
+      expect(pendingDir).toEqual([{ dir: '星空图' }])
+
+      // 统一硬取消：LOOKING 时取消整理必须同步清空看图队列；PLAN_READY 时取消仅退回 IDLE 保留独立看图
+      await pg.exec(`
+        INSERT INTO image (content_hash, format, byte_size, thumb_ready, rating, rating_source, is_r18)
+        VALUES ('cancel-sync', 'JPG', 1, 1, 'GENERAL', 'MANUAL', false);
+        INSERT INTO image_file (image_id, root_id, rel_path, mtime)
+        SELECT id, 1, 'cancel-sync.jpg', now() FROM image WHERE content_hash = 'cancel-sync';
+      `)
+      await org.startOrganize()
+      expect(org.getOrganizeState().phase).toBe('LOOKING')
+      expect(Number((await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM ai_job WHERE status IN ('QUEUED', 'RUNNING')`)).rows[0].n)).toBe(1)
+      await org.cancelOrganize()
+      expect(org.getOrganizeState().phase).toBe('IDLE')
+      expect(Number((await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM ai_job WHERE status IN ('QUEUED', 'RUNNING')`)).rows[0].n)).toBe(0)
+
+      // PLAN_READY 拒绝方案时不误杀已有独立看图
+      await pg.exec(`INSERT INTO ai_job (kind, image_id, status) VALUES ('LOOK', ${pendingId}, 'QUEUED')`)
+      await upsertWorkflow('ORGANIZE', 'default', { status: 'WAITING', phase: 'PLAN_READY', state: { plan: [{ name: '星空图', isNew: true, characters: [], works: [], tags: ['星空'] }], lookFrom: null }, error: null })
+      await org.restoreOrganize()
+      expect(org.getOrganizeState().phase).toBe('PLAN_READY')
+      await org.cancelOrganize()
+      expect(org.getOrganizeState().phase).toBe('IDLE')
+      expect(
+        Number((await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM ai_job WHERE image_id = $1 AND status = 'QUEUED'`, [pendingId])).rows[0].n)
+      ).toBe(1)
+    } finally {
+      resetPipelinePolicy()
+    }
   })
 })

@@ -39,18 +39,22 @@ describe('一键整理', () => {
     }
     const dialog = page.getByRole('dialog', { name: '一键整理' })
     const start = dialog.getByRole('button', { name: '开始整理' })
-    await page.locator('.organize').click()
+    const openOrganize = async (): Promise<void> => {
+      await page.locator('.look__pill').click()
+      await page.locator('.look__card').getByRole('button', { name: '一键整理' }).click()
+    }
+    await openOrganize()
     await dialog.locator('[aria-busy="true"]').waitFor()
     expect(await dialog.locator('.org-dlg__spinner').count()).toBe(3)
     expect(await start.isDisabled()).toBe(true)
     await dialog.getByRole('button', { name: '暂时不整理' }).click()
     await dialog.waitFor({ state: 'detached' })
-    await page.locator('.organize').click()
+    await openOrganize()
     await deliver(1, 99)
     await deliver(2, null)
     await page.locator('.app-toast').filter({ hasText: '估算失败' }).waitFor()
     await dialog.waitFor({ state: 'detached' })
-    await page.locator('.organize').click()
+    await openOrganize()
     await dialog.locator('[aria-busy="true"]').waitFor()
     await deliver(3, 8)
     await dialog.locator('[aria-busy="false"]').waitFor()
@@ -60,7 +64,7 @@ describe('一键整理', () => {
     await app.close()
   })
 
-  it('整理看图时只有一个停止入口，缺少密钥时保留批量任务并显示原因', async () => {
+  it('整理看图时统一卡片显示进度与原因，点取消全部直接硬清空且重启不复活', async () => {
     const dirs = freshCase('organize-queue-controls')
     const thumbs = join(dirs.data, 'thumbs')
     mkdirSync(thumbs, { recursive: true })
@@ -87,39 +91,44 @@ describe('一键整理', () => {
     }
 
     const first = await launchApp(dirs)
-    await first.page.getByRole('button', { name: '看了 1 / 4 张图', exact: true }).waitFor()
+    await first.page.locator('.look__pill').filter({ hasText: '诺诺整理' }).filter({ hasText: '1/4' }).waitFor()
     expect(await first.page.evaluate(() => window.api.scan.getState())).toMatchObject({ ok: true, data: { progress: null, last: null } })
     await first.app.close()
 
     const { app, page } = await launchApp(dirs)
-    await page.getByRole('button', { name: '看了 1 / 4 张图', exact: true }).waitFor()
+    await page.locator('.look__pill').filter({ hasText: '诺诺整理' }).filter({ hasText: '1/4' }).waitFor()
     expect(await page.evaluate(() => window.api.scan.getState())).toMatchObject({ ok: true, data: { progress: null, last: null } })
-    const spinner = page.locator('.organize__spinner')
+    const spinner = page.locator('.look__spinner')
     await page.emulateMedia({ reducedMotion: 'no-preference' })
     expect(await spinner.evaluate((el) => getComputedStyle(el).animationName)).not.toBe('none')
     await page.emulateMedia({ reducedMotion: 'reduce' })
     expect(await spinner.evaluate((el) => getComputedStyle(el).animationName)).toBe('none')
-    await page.locator('.look__pill').click()
-    await page.locator('.look__row').filter({ hasText: '批量图' }).getByText('批量任务待配置密钥').waitFor()
-    await page.locator('.look__row').filter({ hasText: '排队图' }).getByText('等待配置密钥').waitFor()
-    expect(await page.locator('.look__cancel').count()).toBe(0)
-    expect(await page.evaluate(() => window.api.scan.getState())).toMatchObject({ ok: true, data: { progress: null, last: null } })
-    const blocked = await page.evaluate(() => window.api.look.cancelAll())
-    expect(blocked).toMatchObject({ ok: false, code: 'CONFLICT' })
 
-    await page.locator('.organize').click()
-    await page.getByRole('button', { name: '停止整理', exact: true }).click()
-    await page.locator('.organize').filter({ hasText: '一键整理' }).waitFor()
+    await page.locator('.look__pill').click()
+    await page.locator('.look__row').filter({ hasText: '批量图' }).getByText('批处理待配置密钥').waitFor()
+    await page.locator('.look__row').filter({ hasText: '排队图' }).getByText('等待配置密钥').waitFor()
+    expect(await page.locator('.look__cancel').count()).toBe(1)
+    expect(await page.evaluate(() => window.api.scan.getState())).toMatchObject({ ok: true, data: { progress: null, last: null } })
+
+    await page.locator('.look__cancel').click()
+    await page.locator('.look__empty').waitFor()
+    await page.locator('.look__pill').filter({ hasText: '诺诺整理' }).filter({ hasText: '0' }).waitFor()
+    expect(await page.locator('.look__row').count()).toBe(0)
+    expect(await page.locator('.look__cancel').count()).toBe(0)
+    expect(await page.locator('.look__card').getByRole('button', { name: '一键整理' }).count()).toBe(1)
+    expect(await page.locator('.look__card').getByRole('button', { name: '重新整理' }).count()).toBe(1)
+    expect(await spinner.count()).toBe(0)
     await expect.poll(() => page.evaluate(() => window.api.scan.getState()), { timeout: 10_000 }).toMatchObject({
       ok: true, data: { progress: null, last: { auto: true, stopped: false } }
     })
-    expect(await spinner.count()).toBe(0)
-    await page.locator('.look__pill').click()
-    await page.getByRole('button', { name: '取消看图任务' }).click()
-    await page.locator('.look__row').filter({ hasText: '排队图' }).waitFor({ state: 'detached' })
-    await page.locator('.look__row').filter({ hasText: '批量图' }).getByText('批量任务待配置密钥').waitFor()
-    expect(await page.locator('.look__cancel').count()).toBe(0)
     await app.close()
+
+    // 取消后重新启动，被硬取消的整理和看图任务不会复活
+    const third = await launchApp(dirs)
+    await third.page.locator('.look__pill').filter({ hasText: '诺诺整理' }).filter({ hasText: '0' }).waitFor()
+    expect(await third.page.evaluate(() => window.api.organize.state())).toMatchObject({ ok: true, data: { phase: 'IDLE' } })
+    expect(await third.page.evaluate(() => window.api.look.state())).toMatchObject({ ok: true, data: { count: 0, rows: [] } })
+    await third.app.close()
   }, 60_000)
 
   it('被拦截的图片显示在普通 AI 建议，原有 R-18 开关可以完成复核', async () => {
@@ -182,10 +191,20 @@ describe('一键整理', () => {
     await importFolder(app, page, source)
     // 先观察到分级事件，避免截图耗时跨过短暂的分级状态。
     await page.waitForFunction(() => (window as unknown as { __rating: Array<{ running: boolean }> }).__rating.some((p) => p.running))
-    const clickedWhileWaiting = await page.evaluate(() => {
-      const b = document.querySelector<HTMLButtonElement>('.organize--waiting')
-      b?.click()
-      return b !== null
+    const clickedWhileWaiting = await page.evaluate(async () => {
+      const pill = document.querySelector<HTMLButtonElement>('.look__pill--waiting')
+      if (!pill) return false
+      pill.click()
+      await Promise.resolve()
+      const act = [...document.querySelectorAll<HTMLButtonElement>('.look__card .look__act--waiting')].find((b) =>
+        b.textContent?.includes('一键整理')
+      )
+      if (act) {
+        act.click()
+        return true
+      }
+      if (document.querySelector('.look__card')) pill.click()
+      return false
     })
     if (clickedWhileWaiting) {
       await page.waitForSelector('.app-toast:has-text("本地分级判完才能整理")')
@@ -193,7 +212,7 @@ describe('一键整理', () => {
     }
     if (await page.locator('.rating-pill').isVisible()) await shot(page, 'organize-light-rating')
     await page.waitForSelector('.rating-pill', { state: 'detached', timeout: 120_000 })
-    await expect(page.locator('.organize--waiting').count()).resolves.toBe(0)
+    await expect(page.locator('.look__pill--waiting').count()).resolves.toBe(0)
     const progress = await page.evaluate(() => (window as unknown as { __rating: Array<{ running: boolean; done: number; total: number }> }).__rating)
     expect(progress.some((p) => p.running && p.total === 3)).toBe(true)
     expect(progress[progress.length - 1]).toMatchObject({ running: false, done: 3 })
@@ -209,7 +228,10 @@ describe('一键整理', () => {
     )
 
     // 一键整理直接请求方案，已有的看图结果可以复用。
-    await page.click('.organize')
+    if ((await page.locator('.look__card').count()) === 0) {
+      await page.locator('.look__pill').click()
+    }
+    await page.locator('.look__card').getByRole('button', { name: '一键整理' }).click()
     await page.waitForSelector('.org-dlg__stat:has-text("待看")')
     // 一排“待看 / token / 花费”各一行；没有副标题、提示和脚注
     await expect(page.locator('.org-dlg__stat span').allTextContents()).resolves.toEqual(['待看', 'token', '花费'])

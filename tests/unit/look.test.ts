@@ -334,7 +334,11 @@ describe('看图队列和 AI 建议', () => {
       canCancel: false,
       needsApiKey: false,
       reorganizing: false,
-      activeImageIds: []
+      activeImageIds: [],
+      queuedCount: 0,
+      runningCount: 0,
+      batchCount: 0,
+      failedCount: 0
     })
     expect(await sugg.listSuggestions(1)).toEqual([
       { key: 'r18Review', kind: 'r18Review', value: '云端内容审核未通过', origin: 'NONO' }
@@ -783,5 +787,91 @@ describe('看图队列和 AI 建议', () => {
       process.env.DASHSCOPE_API_KEY = prevKey
       await db.delete(aiJob)
     }
+  })
+
+  it('细分状态计数准确、进行中实时看图支持硬取消且重启不复活，rememberLookBatch 保留任务 payload 标志', async () => {
+    const { aiJob } = await import('../../src/main/db/schema')
+    const { rememberLookBatch, attachLookBatch } = await import('../../src/main/repositories/aiResultRepository')
+    const { db, pg } = getDatabase()
+    await db.delete(aiJob)
+
+    // 1. 验证细分计数与 canCancel = jobs.length > 0
+    await db.insert(aiJob).values([
+      { kind: 'LOOK', status: 'QUEUED', imageId: 1, priority: 0, payload: null },
+      { kind: 'LOOK', status: 'RUNNING', imageId: 2, priority: 0, remoteId: 'batch-cnt-1', payload: null },
+      { kind: 'LOOK', status: 'FAILED', imageId: 4, priority: 0, error: '超时', payload: null }
+    ])
+    const countsState = await look.getLookState()
+    expect(countsState).toMatchObject({
+      count: 3,
+      canCancel: true,
+      queuedCount: 1,
+      runningCount: 0,
+      batchCount: 1,
+      failedCount: 1
+    })
+
+    // 2. rememberLookBatch 与 attachLookBatch 保留 reorganize / refreshSuggestion 等标志
+    const queuedId = Number((await pg.query<{ id: number }>(`SELECT id FROM ai_job WHERE image_id = 1 AND status = 'QUEUED'`)).rows[0].id)
+    await pg.query(`UPDATE ai_job SET payload = '{"reorganize":true}'::jsonb WHERE id = $1`, [queuedId])
+    expect(await rememberLookBatch([queuedId], 'file-keep-flag')).toBe(true)
+    expect((await pg.query<{ payload: unknown }>(`SELECT payload FROM ai_job WHERE id = $1`, [queuedId])).rows[0].payload).toEqual({
+      reorganize: true,
+      lookBatchFileId: 'file-keep-flag'
+    })
+    await attachLookBatch([queuedId], 'batch-keep-flag')
+    expect((await pg.query<{ payload: unknown; remote_id: string }>(`SELECT payload, remote_id FROM ai_job WHERE id = $1`, [queuedId])).rows[0]).toEqual({
+      remote_id: 'batch-keep-flag',
+      payload: { reorganize: true }
+    })
+    await db.delete(aiJob)
+
+    // 3. 实时看图请求在途时执行 cancelAllLooks()：立即 abort、毫秒清空队列、不标 FAILED、不写 resumeOnCancel、重启不复活
+    const { searchCall } = await import('../../src/main/services/ai/bailianClient')
+    let capturedSignal: AbortSignal | undefined
+    let releaseCall = (): void => undefined
+    const pendingCall = new Promise<never>((_resolve, reject) => {
+      releaseCall = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+    })
+    vi.mocked(searchCall).mockImplementationOnce((meta: { signal?: AbortSignal }) => {
+      capturedSignal = meta.signal
+      meta.signal?.addEventListener('abort', releaseCall, { once: true })
+      return pendingCall
+    })
+
+    await look.lookNow(1)
+    await vi.waitFor(() => expect(capturedSignal).toBeDefined())
+    const runningState = await look.getLookState()
+    expect(runningState).toMatchObject({ count: 1, canCancel: true, runningCount: 1 })
+
+    const cancelled = await look.cancelAllLooks()
+    expect(cancelled).toBe(1)
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(await look.getLookState()).toMatchObject({
+      count: 0,
+      activity: 'idle',
+      canCancel: false,
+      queuedCount: 0,
+      runningCount: 0,
+      batchCount: 0,
+      failedCount: 0
+    })
+
+    await new Promise((r) => setTimeout(r, 30))
+    const jobRow = (await pg.query<{ status: string; remote_id: string | null; payload: unknown }>(`SELECT status::text, remote_id, payload FROM ai_job WHERE image_id = 1 ORDER BY id DESC LIMIT 1`)).rows[0]
+    expect(jobRow).toEqual({ status: 'CANCELLED', remote_id: null, payload: null })
+
+    // 模拟重启 initLook()：确保所有其他历史图片不干扰，已取消的任务（image 1）既不复活也不会被重新入队
+    await pg.exec(`
+      INSERT INTO ai_job (kind, image_id, status)
+      SELECT 'LOOK', i.id, 'DONE' FROM image i
+      WHERE i.id <> 1 AND NOT EXISTS (SELECT 1 FROM ai_job j WHERE j.image_id = i.id AND j.kind = 'LOOK')
+    `)
+    await look.initLook()
+    expect((await look.getLookState()).count).toBe(0)
+    expect(
+      (await pg.query<{ n: number }>(`SELECT count(*)::int AS n FROM ai_job WHERE image_id = 1 AND status IN ('QUEUED', 'RUNNING')`)).rows[0].n
+    ).toBe(0)
+    await db.delete(aiJob)
   })
 })

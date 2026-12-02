@@ -142,7 +142,6 @@ export type ToolOutcome =
     }
   | { type: 'awaiting_contrast'; args: Record<string, unknown> }
   | { type: 'proposal'; proposal: CategoryReply }
-  | { type: 'discussion'; text: string; suggestion?: string }
   | {
       type: 'exclusion'
       imageIds: number[]
@@ -162,7 +161,6 @@ export interface HarnessState {
   readLibraryMetadata: boolean
   cacheablePlan?: Record<string, unknown>
   awaitingContrast?: Record<string, unknown>
-  discussionReply?: { text: string; suggestion?: string }
   directoryProposal?: CategoryReply
   exclusionReply?: {
     imageIds: number[]
@@ -268,9 +266,6 @@ export function reduceToolOutcome(
   }
   if (outcome.type === 'proposal') {
     return { ...next, directoryProposal: outcome.proposal }
-  }
-  if (outcome.type === 'discussion') {
-    return { ...next, discussionReply: { text: outcome.text, suggestion: outcome.suggestion } }
   }
   if (outcome.type === 'exclusion') {
     return {

@@ -130,22 +130,6 @@ export const midTurnVocabRefreshHook: HarnessHook = {
   }
 }
 
-export const silentFollowupGuardHook: HarnessHook = {
-  beforeToolCall(ctx, call) {
-    if (
-      call.toolName === 'reply_with_followup' &&
-      (call.callsCount !== 1 || ctx.stateRef.current.lastSearch || ctx.stateRef.current.awaitingContrast)
-    ) {
-      return {
-        content: '请先完成当前操作，再根据实际结果直接回答。',
-        status: 'failed',
-        summary: `${call.startSummary} · 需先完成前置操作`
-      }
-    }
-    return null
-  }
-}
-
 export const duplicateCallHook: HarnessHook = {
   beforeToolCall(ctx, call) {
     if (!call.toolName) return null
@@ -220,7 +204,6 @@ export const BUILTIN_HARNESS_HOOKS: readonly HarnessHook[] = [
   afterProposalGuardHook,
   midTurnVocabRefreshHook,
   duplicateCallHook,
-  silentFollowupGuardHook,
   hallucinationRepairHook
 ]
 

@@ -3,6 +3,13 @@ import { findImageBrief, findTagNamesOf, findVocabulary, visibleResultIds } from
 import { findCategories } from '../../../../repositories/tagRepository'
 import { scopeQuery } from '../../assistantReferences'
 import { defineTool, isToolError, parseToolJson, truncateLabel } from '../toolRegistry'
+import {
+  EXCLUDE_IMAGE_SCHEMA,
+  EXPLAIN_MATCH_SCHEMA,
+  GET_IMAGE_SCHEMA,
+  LIST_TAGS_SCHEMA,
+  READ_REFERENCED_IMAGES_SCHEMA
+} from '../toolSchemas'
 import type { HarnessState, ToolEnv } from '../types'
 
 const METHOD_EXPLANATION: Record<string, string> = {
@@ -70,23 +77,20 @@ function formatExcludeImageStart(args: Record<string, unknown>): string {
 }
 
 export const readReferencedImagesTool = defineTool({
-  name: 'read_referenced_images',
-  description: '按当前或最近引用的图片编号读取名称和已确认标签，保持引用顺序。',
+  ...READ_REFERENCED_IMAGES_SCHEMA,
   sideEffect: 'read',
   formatStart: () => '读取引用图片',
   formatDone(_args, result) {
     const parsed = parseToolJson(result.content)
     return Array.isArray(parsed) ? `读取引用图片 · ${parsed.length} 张` : '读取引用图片'
   },
-  parameters: { type: 'object', properties: {} },
   async execute(_args, env) {
     return { content: JSON.stringify(await env.readReferences()), outcome: { type: 'metadata' } }
   }
 })
 
 export const getImageTool = defineTool({
-  name: 'get_image',
-  description: '查一张图的名字、文件名、尺寸、标签和描述。',
+  ...GET_IMAGE_SCHEMA,
   sideEffect: 'read',
   formatStart: formatGetImageStart,
   formatDone(args, result) {
@@ -95,13 +99,6 @@ export const getImageTool = defineTool({
     if (isToolError(parsed)) return `${start} · 未找到`
     const name = truncateLabel(parsed?.name, 16)
     return name ? `查看图片：${name}` : start
-  },
-  parameters: {
-    type: 'object',
-    properties: {
-      position: { type: 'integer', minimum: 1, description: '用户追问上次结果中的第几张图，从 1 开始' },
-      id: { type: 'integer', description: '本轮工具已返回的图片编号。与 position 任选其一' }
-    }
   },
   async execute(args, env) {
     let id = Number(args.id)
@@ -146,20 +143,13 @@ export const getImageTool = defineTool({
 })
 
 export const listTagsTool = defineTool({
-  name: 'list_tags',
-  description: '列出图库里的标签和别名，可以只看一个分类。',
+  ...LIST_TAGS_SCHEMA,
   sideEffect: 'read',
   formatStart: formatListTagsStart,
   formatDone(args, result) {
     const start = formatListTagsStart(args)
     const parsed = parseToolJson(result.content)
     return Array.isArray(parsed) ? `${start} · ${parsed.length} 个` : start
-  },
-  parameters: {
-    type: 'object',
-    properties: {
-      category: { type: 'string', description: '分类名，如角色、作品、主题、地点' }
-    }
   },
   async execute(args, env) {
     const category = typeof args.category === 'string' ? args.category.trim() : ''
@@ -185,21 +175,13 @@ export const listTagsTool = defineTool({
 })
 
 export const explainMatchTool = defineTool({
-  name: 'explain_match',
-  description: '解释检索结果中某一张图片为什么会命中当前或上一轮搜索条件。',
+  ...EXPLAIN_MATCH_SCHEMA,
   sideEffect: 'read',
   formatStart: formatExplainMatchStart,
   formatDone(args, result) {
     const start = formatExplainMatchStart(args)
     const parsed = parseToolJson(result.content)
     return isToolError(parsed) ? `${start} · 无记录` : `${start} · 已核对`
-  },
-  parameters: {
-    type: 'object',
-    properties: {
-      position: { type: 'integer', minimum: 1, description: '结果中的第几张图，从 1 开始' },
-      id: { type: 'integer', description: '图片编号，与 position 任选其一' }
-    }
   },
   async execute(args, env, state) {
     const resolved = await resolveResultImage(args, env, state)
@@ -220,8 +202,7 @@ export const explainMatchTool = defineTool({
 })
 
 export const excludeImageTool = defineTool({
-  name: 'exclude_image',
-  description: '从当前或上一轮检索结果中排除某张图片；用户明确表示以后也不再展示时设置 permanent=true。',
+  ...EXCLUDE_IMAGE_SCHEMA,
   sideEffect: 'memory',
   formatStart: formatExcludeImageStart,
   formatDone(args, result) {
@@ -233,14 +214,6 @@ export const excludeImageTool = defineTool({
   terminatesTurn(outcome) {
     if (outcome?.type !== 'exclusion') return null
     return { text: outcome.text }
-  },
-  parameters: {
-    type: 'object',
-    properties: {
-      position: { type: 'integer', minimum: 1, description: '结果中的第几张图，从 1 开始' },
-      id: { type: 'integer', description: '图片编号，与 position 任选其一' },
-      permanent: { type: 'boolean', description: '是否记住并在以后所有检索中永久排除这张图' }
-    }
   },
   async execute(args, env, state) {
     const resolved = await resolveResultImage(args, env, state)

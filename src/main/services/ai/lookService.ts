@@ -5,10 +5,12 @@ import {
   LOOK_KEY_HINT,
   SUGGESTION_REFRESH_DEEP_AT,
   SUGGESTION_REFRESH_MAX,
+  type LookRowVO,
   type LookStateVO,
   type SuggestionRefreshStatusVO
 } from '@shared/api'
 import { AI_SETTING_KEYS, BAILIAN_CONFIG, readCloudCredentials } from '../../config/cloudConfig'
+import { PIPELINE_POLICY } from '../../config/runtimePolicy'
 import { BizError } from '../../common/bizError'
 import { getLogger } from '../../common/logger'
 import { bumpLibraryVersion } from '../../common/readCache'
@@ -17,7 +19,7 @@ import { findActiveSettings, upsertSettings } from '../../repositories/appSettin
 import {
   allowedLookImages,
   archiveReviewedLookFailures,
-  cancelOpenLookJobs,
+  cancelAllOpenLookJobs,
   completeLookJob,
   countSuggestionRefreshes,
   enqueueNewLookJobs,
@@ -40,9 +42,9 @@ import {
 import { findTagNamesOf, findVocabulary } from '../../repositories/aiSearchRepository'
 import { getVisualHintsForLook } from '../rating/ratingService'
 import { searchCall } from './bailianClient'
+import { getCloudCircuitState, resetBatchSubmits, resetCloudCircuit } from './budgetGuard'
 import { localClues, type LocalClues } from './localClues'
 import {
-  BATCH_RETRY_MS,
   createLookBatchManager,
   type CloudLookError,
   type LookErrorClassification,
@@ -58,8 +60,7 @@ import { normalizeFields, pendingStatus, type SuggestionFields } from './suggest
 
 const log = getLogger('look')
 
-// 实时看图的并发数、单张超时与自适应深度思考预算
-const CONCURRENCY = 3
+// 实时看图的单张超时与自适应深度思考预算（并发度统一取自 PIPELINE_POLICY）
 const TIMEOUT_MS = 120_000
 const THINKING_BUDGET = 1024
 const LOOK_PREFIX_IDLE_MS = 5 * 60_000
@@ -92,10 +93,43 @@ let active = 0
 let stopping = false
 let suspended = false
 let shutdown: Promise<void> | null = null
-const realtimeAbort = new AbortController()
+const shutdownAbort = new AbortController()
+let runAbort = new AbortController()
+let cancelGeneration = 0
 let realtimePrefix: { value: Promise<string>; lastUse: number } | undefined
+let circuitRetryTimer: ReturnType<typeof setTimeout> | null = null
 // 正在实时看的任务
 const runningIds = new Set<number>()
+
+function clearCircuitRetryTimer(): void {
+  if (circuitRetryTimer) {
+    clearTimeout(circuitRetryTimer)
+    circuitRetryTimer = null
+  }
+}
+
+function scheduleCircuitRetry(delayMs: number): void {
+  if (circuitRetryTimer || stopping || suspended) return
+  circuitRetryTimer = setTimeout(() => {
+    circuitRetryTimer = null
+    scheduleLook()
+  }, Math.max(100, delayMs))
+}
+
+function currentRunSignal(): AbortSignal {
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([shutdownAbort.signal, runAbort.signal])
+  }
+  const combined = new AbortController()
+  const abort = (): void => combined.abort()
+  if (shutdownAbort.signal.aborted || runAbort.signal.aborted) {
+    combined.abort()
+    return combined.signal
+  }
+  shutdownAbort.signal.addEventListener('abort', abort, { once: true })
+  runAbort.signal.addEventListener('abort', abort, { once: true })
+  return combined.signal
+}
 
 const batch = createLookBatchManager({
   getConfig: () => config,
@@ -103,7 +137,9 @@ const batch = createLookBatchManager({
   isSuspended: () => suspended,
   isCloudReady: cloudReady,
   isRealtimeRunning: (jobId) => runningIds.has(jobId),
-  getAbortSignal: () => realtimeAbort.signal,
+  getAbortSignal: () => shutdownAbort.signal,
+  getRunAbortSignal: () => runAbort.signal,
+  getCancelGeneration: () => cancelGeneration,
   pushState,
   scheduleLook,
   fillRealtime,
@@ -143,9 +179,26 @@ async function lookSince(): Promise<Date> {
 // 当前队列状态（界面用）
 export async function getLookState(): Promise<LookStateVO> {
   const jobs = await findOpenLookJobs()
+  const stateOf = (j: AiJobEntity): LookRowVO['state'] => {
+    if (j.status === 'FAILED') return 'FAILED'
+    if (j.remoteId ?? lookBatchFileId(j)) return 'BATCH'
+    if (runningIds.has(j.id) || j.status === 'RUNNING') return 'RUNNING'
+    return 'QUEUED'
+  }
+  let queuedCount = 0
+  let runningCount = 0
+  let batchCount = 0
+  let failedCount = 0
+  for (const j of jobs) {
+    const s = stateOf(j)
+    if (s === 'QUEUED') queuedCount++
+    else if (s === 'RUNNING') runningCount++
+    else if (s === 'BATCH') batchCount++
+    else failedCount++
+  }
   const shown = jobs.slice(0, ROWS_MAX)
   const briefs = await findLookBriefs(shown.map((j) => j.imageId).filter((id): id is number => id !== null))
-  const rows = []
+  const rows: LookRowVO[] = []
   for (const j of shown) {
     const info = j.imageId ? briefs.get(j.imageId) : undefined
     if (!info || !j.imageId) {
@@ -157,11 +210,11 @@ export async function getLookState(): Promise<LookStateVO> {
       imageId: j.imageId,
       name: info.name,
       hash: info.hash,
-      state: j.status === 'FAILED' ? ('FAILED' as const) : batchId ? ('BATCH' as const) : runningIds.has(j.id) ? ('RUNNING' as const) : ('QUEUED' as const),
+      state: stateOf(j),
       error: j.status === 'FAILED' ? (j.error ?? '出错了') : batchId && batch.isRetryingBatch(batchId) ? '正在重试查询' : null
     })
   }
-  const canCancel = jobs.some((j) => (j.status === 'QUEUED' || j.status === 'FAILED') && !j.remoteId && !runningIds.has(j.id) && !batch.isPacking(j.id))
+  const canCancel = jobs.length > 0
   // 队列预览只取前几行，底栏状态要包含后面的任务；网格/详情遮罩仅用于显式“重新识别/重新AI整理”任务且有密钥时。
   const hasCloudKey = cloudReady()
   const activeJobs = jobs.filter((j) => j.status === 'QUEUED' || j.status === 'RUNNING')
@@ -175,12 +228,27 @@ export async function getLookState(): Promise<LookStateVO> {
   const reorganizing = activeJobs.some((j) => (j.payload as { reorganize?: boolean } | null)?.reorganize === true)
   const working = jobs.some(j => j.status !== 'FAILED' && (runningIds.has(j.id) || batch.isPacking(j.id) || j.remoteId || lookBatchFileId(j)))
   const activity = working ? 'working' : jobs.some(j => j.status !== 'FAILED') ? 'queued' : 'idle'
-  return { count: jobs.length, activity, rows, canCancel, needsApiKey: !hasCloudKey, reorganizing, activeImageIds }
+  return {
+    count: jobs.length,
+    activity,
+    rows,
+    canCancel,
+    needsApiKey: !hasCloudKey,
+    reorganizing,
+    activeImageIds,
+    queuedCount,
+    runningCount,
+    batchCount,
+    failedCount
+  }
 }
 
 // 密钥恢复后继续处理原队列，包括已经提交、等待查询结果的批次。
 export async function onLookKeyChanged(): Promise<void> {
   if (!config || stopping || !isDatabaseOpen()) return
+  clearCircuitRetryTimer()
+  resetCloudCircuit()
+  resetBatchSubmits()
   await pushState()
   if (cloudReady()) {
     batch.schedulePoll(0)
@@ -201,11 +269,12 @@ async function pushState(): Promise<void> {
 
 export const pushLookState = pushState
 
-// 启动：上次退出时没做完的放回排队，接着查批量任务，再排新图
+// 启动：上次退出时没做完的放回排队，异步续跑未撤完的云端批次，接着查批量任务，再排新图
 export async function initLook(): Promise<void> {
   await archiveReviewedLookFailures()
   await requeueRunningLookJobs()
   await lookSince()
+  void batch.resumePendingCancellations().catch((err: unknown) => log.warn('启动恢复撤销云端批次失败', err))
   batch.schedulePoll(10_000)
   await enqueueNewImages()
 }
@@ -263,15 +332,20 @@ async function saveLookResult(
   usage: unknown,
   knownTags?: Map<string, string>,
   precomputed?: { existing?: string[]; fields?: SuggestionFields },
-  supersedePendingIdentify = false
+  supersedePendingIdentify = false,
+  jobGeneration?: number
 ): Promise<boolean> {
   if (stopping) return false
+  if (jobGeneration !== undefined && jobGeneration !== cancelGeneration && PIPELINE_POLICY.cancelPartialResultPolicy === 'discard') {
+    return false
+  }
   let fields: SuggestionFields
   if (precomputed?.fields) {
     fields = { ...precomputed.fields }
   } else {
     const raw = typeof content === 'string' ? parseJsonBlock(content) : null
     if (!raw) {
+      if (jobGeneration !== undefined && jobGeneration !== cancelGeneration) return false
       await failLookBatch([jobId], '看图结果格式异常')
       return false
     }
@@ -280,6 +354,9 @@ async function saveLookResult(
     fields = normalizeFields(raw, { canonical, existing })
   }
   if (stopping) return false
+  if (jobGeneration !== undefined && jobGeneration !== cancelGeneration && PIPELINE_POLICY.cancelPartialResultPolicy === 'discard') {
+    return false
+  }
   // 出处：文件名能确定的直接用；否则只要搜索工具返回过的链接（批量里没有搜索，只用文件名的）
   if (clues.source) {
     fields.source = clues.source
@@ -318,14 +395,18 @@ function cluesOf(info: LookImageInfo, visualHints: LookVisualHints = info.visual
 }
 
 // 实时看一张
-async function lookOne(job: AiJobEntity): Promise<void> {
+async function lookOne(job: AiJobEntity, generation: number, signal: AbortSignal): Promise<void> {
+  const aborted = (): boolean => stopping || generation !== cancelGeneration || signal.aborted
+  if (aborted()) return
   const info = job.imageId ? await findLookInfo(job.imageId) : undefined
+  if (aborted()) return
   // 图没了、变成 R-18 了、没过上云闸门（本地还没判完）：不发给云端
   if (!info || !info.cloudAllowed) {
     await updateJob(job.id, { status: 'CANCELLED', finishedAt: new Date() })
     return
   }
   const url = await imageDataUrl(info)
+  if (aborted()) return
   if (!url) {
     await updateJob(job.id, { status: 'FAILED', error: '读不到原图', finishedAt: new Date() })
     return
@@ -333,6 +414,7 @@ async function lookOne(job: AiJobEntity): Promise<void> {
   const visualHints = Array.isArray(info.visualFeatures?.characters)
     ? info.visualFeatures
     : await getVisualHintsForLook(info.id)
+  if (aborted()) return
   const clues = cluesOf(info, visualHints)
   const payload = (job.payload ?? null) as { reorganize?: boolean; refreshSuggestion?: boolean; forceThinking?: boolean } | null
   const isReorganize = payload?.reorganize === true
@@ -341,11 +423,14 @@ async function lookOne(job: AiJobEntity): Promise<void> {
   const existingContext = isReorganize ? await findExistingLookContext(info.id) : null
   const refreshAttempt = isRefreshSuggestion ? await findPendingIdentifyAttempt(info.id) : null
   const instructions = await realtimeLookInstructions()
+  if (aborted()) return
   if (!(await allowedLookImages([info.id])).has(info.id)) {
-    await updateJob(job.id, { status: 'CANCELLED', finishedAt: new Date() })
+    if (!aborted()) {
+      await updateJob(job.id, { status: 'CANCELLED', finishedAt: new Date() })
+    }
     return
   }
-  if (stopping) return
+  if (aborted()) return
   const runPrimaryLook = (search: boolean) =>
     searchCall({
       kind: 'look',
@@ -358,7 +443,7 @@ async function lookOne(job: AiJobEntity): Promise<void> {
       enableThinking: forceThinking,
       ...(forceThinking ? { thinkingBudget: 2048 } : {}),
       timeoutMs: TIMEOUT_MS,
-      signal: realtimeAbort.signal
+      signal
     })
   const primarySearch = !clues.photo
   try {
@@ -366,14 +451,14 @@ async function lookOne(job: AiJobEntity): Promise<void> {
     try {
       res1 = await runPrimaryLook(primarySearch)
     } catch (err) {
-      if (!stopping && !realtimeAbort.signal.aborted && primarySearch && isRetryableLookTimeout(err)) {
+      if (!aborted() && primarySearch && isRetryableLookTimeout(err)) {
         log.warn(`看图联网搜索超时，自动降级为纯视觉识别（图片 ${info.id}）`, err)
         res1 = await runPrimaryLook(false)
       } else {
         throw err
       }
     }
-    if (stopping) return
+    if (aborted()) return
     let finalText = res1.text
     let finalSources = res1.sources.map((s) => s.url)
     let finalUsage = res1.usage
@@ -384,11 +469,12 @@ async function lookOne(job: AiJobEntity): Promise<void> {
     const raw1 = parseJsonBlock(res1.text)
     if (raw1) {
       const [loadedCanonical, existingMap] = await Promise.all([loadCanonicalTags(), findTagNamesOf([info.id])])
+      if (aborted()) return
       canonical = loadedCanonical
       existing = existingMap.get(info.id) ?? []
       const preliminaryFields = normalizeFields(raw1, { canonical, existing })
       finalFields = preliminaryFields
-      if (!forceThinking && shouldEscalateThinking(raw1, preliminaryFields, clues, visualHints) && !stopping) {
+      if (!forceThinking && shouldEscalateThinking(raw1, preliminaryFields, clues, visualHints) && !aborted()) {
         try {
           const res2 = await searchCall({
             kind: 'look',
@@ -401,9 +487,9 @@ async function lookOne(job: AiJobEntity): Promise<void> {
             enableThinking: true,
             thinkingBudget: THINKING_BUDGET,
             timeoutMs: TIMEOUT_MS,
-            signal: realtimeAbort.signal
+            signal
           })
-          if (stopping) return
+          if (aborted()) return
           const raw2 = parseJsonBlock(res2.text)
           if (raw2) {
             finalText = res2.text
@@ -414,12 +500,13 @@ async function lookOne(job: AiJobEntity): Promise<void> {
             log.warn(`看图二次深度核查结果格式异常，回退初次结果（图片 ${info.id}）`)
           }
         } catch (err) {
-          if (stopping) return
+          if (aborted()) return
           log.warn(`看图二次深度核查失败，回退初次结果（图片 ${info.id}）`, err)
         }
       }
     }
 
+    if (aborted()) return
     if (
       await saveLookResult(
         job.id,
@@ -431,13 +518,14 @@ async function lookOne(job: AiJobEntity): Promise<void> {
         finalUsage,
         canonical,
         canonical ? { existing, fields: finalFields } : undefined,
-        isRefreshSuggestion || isReorganize
+        isRefreshSuggestion || isReorganize,
+        generation
       )
     ) {
       config?.onSuggested()
     }
   } catch (err) {
-    if (stopping) return
+    if (aborted()) return
     log.warn(`看图失败（图片 ${info.id}）`, err)
     const failure = lookError(err)
     if (failure.inputImageRejected) {
@@ -452,6 +540,7 @@ async function lookOne(job: AiJobEntity): Promise<void> {
 }
 
 function isRetryableLookTimeout(err: unknown): boolean {
+  if (err instanceof BizError) return false
   const failure = err as (CloudLookError & { error?: CloudLookError }) | null
   if (failure?.status === 401 || failure?.status === 403 || failure?.status === 429) return false
   const classified = lookError(err)
@@ -459,6 +548,7 @@ function isRetryableLookTimeout(err: unknown): boolean {
 }
 
 function lookError(err: unknown): LookErrorClassification {
+  if (err instanceof BizError) return { message: err.message }
   const failure = err as (CloudLookError & { error?: CloudLookError }) | null
   const message = `${failure?.message ?? ''} ${failure?.error?.message ?? ''}`
   const details = `${failure?.code ?? ''} ${failure?.type ?? ''} ${failure?.error?.code ?? ''} ${failure?.error?.type ?? ''} ${message} ${failure?.name ?? ''}`
@@ -481,13 +571,19 @@ export function scheduleLook(): void {
   if (!config || stopping || suspended || !cloudReady()) {
     return
   }
+  const circuit = getCloudCircuitState('look')
+  if (circuit.open) {
+    scheduleCircuitRetry(circuit.remainingMs)
+    return
+  }
+  clearCircuitRetryTimer()
   void fillRealtime().catch((err: unknown) => log.error('看图队列出错', err))
   batch.scheduleSubmission()
 }
 
 // 实时看的空位填满
 async function fillRealtime(): Promise<void> {
-  while (active < CONCURRENCY) {
+  while (active < PIPELINE_POLICY.realtimeConcurrency) {
     if (!(await pumpOne())) {
       break
     }
@@ -499,11 +595,13 @@ async function pumpOne(): Promise<boolean> {
   if (stopping || suspended || !config!.canRun()) {
     return false
   }
+  const generation = cancelGeneration
+  const signal = currentRunSignal()
   // 补图（优先级为负）只走批量，不在这里实时看；正在打包交批量的也不碰
   const pick = (j: AiJobEntity): boolean => j.status === 'QUEUED' && !j.remoteId && !runningIds.has(j.id) && !batch.isPacking(j.id) && j.priority >= 0
   const next = (await findOpenLookJobs()).find(pick)
-  // 查库期间别的地方可能已经拿走了它或占满了空位
-  if (stopping || suspended || !next || !pick(next) || active >= CONCURRENCY) {
+  // 查库期间别的地方可能已经拿走了它、用户取消了或占满了空位
+  if (stopping || suspended || generation !== cancelGeneration || !next || !pick(next) || active >= PIPELINE_POLICY.realtimeConcurrency) {
     return false
   }
   active++
@@ -516,16 +614,18 @@ async function pumpOne(): Promise<boolean> {
     throw err
   }
   await pushState()
-  void lookOne(next)
+  void lookOne(next, generation, signal)
     .catch(async (err: unknown) => {
-      if (stopping) return
+      if (stopping || generation !== cancelGeneration) return
       log.error('本地处理看图任务失败', err)
       await updateJob(next.id, { status: 'FAILED', error: '本地处理失败', finishedAt: new Date() })
     })
     .finally(async () => {
       active--
       runningIds.delete(next.id)
-      await pushState()
+      if (!stopping && generation === cancelGeneration) {
+        await pushState()
+      }
       scheduleLook()
     }).catch((err: unknown) => log.error('更新看图任务失败', err))
   return true
@@ -562,11 +662,21 @@ export async function lookNow(imageId: number): Promise<void> {
   scheduleLook()
 }
 
-// 全部取消：排队中和出错的都取消（已经发出去的几张做完为止）
+// 全部取消：递增代际并立即中止实时/打包请求，毫秒级清空本地队列，异步撤销云端在途批次
 export async function cancelAllLooks(): Promise<number> {
-  const n = await cancelOpenLookJobs([...runningIds, ...batch.getPackingIds()])
+  cancelGeneration++
+  clearCircuitRetryTimer()
+  resetBatchSubmits()
+  runAbort.abort()
+  runAbort = new AbortController()
+  const { cancelled, remoteIds, pendingFileIds } = await cancelAllOpenLookJobs()
   await pushState()
-  return n
+  if (remoteIds.length > 0 || pendingFileIds.length > 0) {
+    void batch.cancelRemoteBatches(remoteIds, pendingFileIds).catch((err: unknown) => {
+      log.warn('异步撤销云端看图批次失败', err)
+    })
+  }
+  return cancelled
 }
 
 export async function getSuggestionRefreshStatus(imageId: number): Promise<SuggestionRefreshStatusVO> {
@@ -622,15 +732,19 @@ export function changeLookBatchKey<T>(save: () => Promise<T>): Promise<T> {
 // 系统休眠时暂停轮询与新任务调度，不破坏进行中的状态
 export function pauseLookForSuspend(): void {
   suspended = true
+  clearCircuitRetryTimer()
   batch.clearPollTimer()
 }
 
 // 系统唤醒后恢复看图队列与批量轮询
 export function resumeLookAfterSuspend(): void {
   suspended = false
+  clearCircuitRetryTimer()
+  resetCloudCircuit('look')
+  resetBatchSubmits()
   scheduleLook()
   if (config && !stopping && cloudReady()) {
-    batch.schedulePoll(BATCH_RETRY_MS)
+    batch.schedulePoll(PIPELINE_POLICY.batchRetryMs)
   }
 }
 
@@ -643,7 +757,9 @@ export function isLookBusy(): boolean {
 export function stopLook(): Promise<void> {
   if (shutdown) return shutdown
   stopping = true
-  realtimeAbort.abort()
+  clearCircuitRetryTimer()
+  shutdownAbort.abort()
+  runAbort.abort()
   batch.clearPollTimer()
   shutdown = batch.cancelOnExit()
   return shutdown

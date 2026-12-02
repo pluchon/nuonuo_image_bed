@@ -51,3 +51,13 @@
 - 交给 Codex 的任务要写清：要改的文件、验收标准、不许动的东西。它的产出由我审查并跑类型检查和构建后才算数。
 - 生成的图片放在 `src/renderer/src/assets/` 下合适的位置；临时产物放 `test-output/`。
 - 生图一律照 `docs/codex-imagegen.md`：`-m gpt-6.2-sol -c model_reasoning_effort="high"`，一个系列一个持久会话（首轮立底线，之后 `resume <会话 id>` 只写几行简报），中文提示词用 UTF-8 从标准输入喂；出图后放大到 100% 检查噪点和条纹，不满意在原会话里精准返工。
+
+## 架构与重构规范（v2）
+
+完整目标架构与演进路线见 `docs/architecture-refactor.md`（v2.0），后续开发与重构必须严格遵守以下 5 条硬约束：
+
+1. **五大 Engine Ports 与 Rust 演进切口**：定义 `MediaEngine`、`StorageEngine`、`SearchIndex`、`FileOpsEngine`、`RatingEngine` 五大纯 TS 端口（仅传纯 DTO / 原始类型 / `Uint8Array`，零 Drizzle / Sharp / PGlite / Electron 依赖），由唯一装配根 `src/main/bootstrap/container.ts` 统一构造与注入；禁止新增模块级 `let` 可变单例与跨层循环依赖。
+2. **体量红线与零硬编码**：核心业务服务与仓库按子域拆分，单文件目标 `≤ 350` 行；所有并发度、微批窗口、超时、退避、缓存容量、预算阈值与采样预设集中收口在 `src/main/config/runtimePolicy.ts` 与 `src/main/config/cloudConfig.ts`，禁止散落魔法值。
+3. **统一看图/整理流水线**：看图、整理与重整共用统一流水线与滚动微批窗口限流；支持一键硬取消——用户主动取消时立刻中断实时请求与打包循环、撤销在途云端批次，**绝不写 `resumeOnCancel` 标记**以防重启后复活；任何看图完成后先走 Tier 1 本地零成本即时归类，仅新题材再进增量规划。
+4. **AI Harness 解绑与自然人味**：System Prompt 只定灵魂与核心底线（R-18、真实性），禁止“严禁/绝不”白熊效应禁令墙、硬编码情绪正则和机械审词导演注；工具使用细则下沉至 Tool Schema `description` / Hooks / 工具结构化返回；标签词表采用渐进披露，严守四层固定前缀保证 `≥ 95%` 缓存命中率；严禁把正常流式对话劫持进 JSON 工具参数。
+5. **万图性能纪律**：重 CPU 图片解码、哈希、缩略图与主色调提取迁入独立 `worker_threads` 池；渲染层大列表统一使用 `shallowRef` + 虚拟滚动，严禁将 `selected` 等高频交互状态混入 `O(N)` 布局 `computed`；高频单图操作优先增量 patch 局部状态而非全库 reload。

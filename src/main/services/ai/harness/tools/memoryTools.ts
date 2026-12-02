@@ -1,7 +1,7 @@
 import { forgetMemoryByMessage, upsertMemoryByMessage } from '../../../../repositories/aiConversationRepository'
 import { findActiveMemoryMatches, listActiveMemories, type AiMemoryEntity } from '../../../../repositories/aiMemoryRepository'
-import { sanitizePrediction } from '../../nextPrediction'
 import { defineTool, isToolError, parseToolJson, truncateLabel } from '../toolRegistry'
+import { RECALL_MEMORIES_SCHEMA, REMEMBER_SCHEMA } from '../toolSchemas'
 
 const NOTICE_MAX_CHARS = 36
 const CONTENT_MAX_CHARS = 200
@@ -76,44 +76,8 @@ function formatRecallMemoriesStart(args: Record<string, unknown>): string {
   return query ? `回忆偏好：${query}` : '回忆偏好'
 }
 
-export const replyWithFollowupTool = defineTool({
-  name: 'reply_with_followup',
-  description:
-    '开放式讨论已有明确下一步时，用这个工具一次提交本轮完整回答和一条用户可能想发送的后续指令。闲聊、已有结论或尚需查询图库时直接回答或调用相应工具。',
-  sideEffect: 'read',
-  silent: true,
-  terminatesTurn(outcome) {
-    if (outcome?.type !== 'discussion') return null
-    return { text: outcome.text, dedupNarration: true }
-  },
-  parameters: {
-    type: 'object',
-    required: ['answer', 'suggestion'],
-    properties: {
-      answer: { type: 'string', description: '本轮给用户的回答。' },
-      suggestion: {
-        type: 'string',
-        description: '用户口吻的下一条具体指令（6~24字，单行，最多32字），直接推进当前讨论下一步；禁止空洞客套或泛泛提问（如“介绍一下”“有哪些标签”“还有什么可以帮你的”“谢谢”）。'
-      }
-    }
-  },
-  execute(args, env) {
-    if (typeof args.answer !== 'string' || !args.answer.trim()) {
-      return { content: JSON.stringify({ error: '缺少本轮回答。' }), outcome: { type: 'none' } }
-    }
-    const suggestion = typeof args.suggestion === 'string'
-      ? sanitizePrediction(args.suggestion, env?.userText ? [env.userText] : []) ?? undefined
-      : undefined
-    return {
-      content: '{}',
-      outcome: { type: 'discussion', text: args.answer.trim(), suggestion }
-    }
-  }
-})
-
 export const rememberTool = defineTool({
-  name: 'remember',
-  description: '记住、更新或忘掉用户在对话里表达的偏好或习惯。支持纠正已有偏好（update）与忘掉不再想要的偏好（forget）。',
+  ...REMEMBER_SCHEMA,
   sideEffect: 'memory',
   formatStart: formatRememberStart,
   formatDone(args, result) {
@@ -127,35 +91,6 @@ export const rememberTool = defineTool({
       return '记住一条偏好 · 已保存'
     }
     return start
-  },
-  parameters: {
-    type: 'object',
-    required: ['notice'],
-    runtimeRequired: [],
-    properties: {
-      action: {
-        type: 'string',
-        enum: ['save', 'update', 'forget'],
-        description: '默认 save；纠正或替换已有记忆用 update；主人说别记了/忘掉用 forget'
-      },
-      content: {
-        type: 'string',
-        description: '用户的持久偏好或习惯，一句简短陈述（forget 时可省略）'
-      },
-      replaceId: {
-        type: 'integer',
-        minimum: 1,
-        description: '被替换或遗忘的旧记忆编号，可先从上下文或 recall_memories 查得'
-      },
-      notice: {
-        type: 'string',
-        description: '给主人看的一句超短人味提示（最多36字，诺诺第一人称口吻，如“诺诺知道主人喜欢吃南瓜而不是冬瓜 ฅ^•ﻌ•^ฅ”，禁止“已更新偏好”等机器腔）'
-      },
-      evidence: {
-        type: 'string',
-        description: '可选，触发本次记忆的用户原话依据'
-      }
-    }
   },
   async execute(args, env) {
     const action: MemoryAction =
@@ -233,20 +168,13 @@ export const rememberTool = defineTool({
 })
 
 export const recallMemoriesTool = defineTool({
-  name: 'recall_memories',
-  description: '查看当前还有效的用户记忆列表（含编号 id、类型 kind、内容 content 和可信度 confidence）。当用户问“你记得我什么”或需要核对记忆编号以便更新/遗忘时调用。',
+  ...RECALL_MEMORIES_SCHEMA,
   sideEffect: 'read',
   formatStart: formatRecallMemoriesStart,
   formatDone(args, result) {
     const start = formatRecallMemoriesStart(args)
     const parsed = parseToolJson(result.content) as Record<string, unknown> | null
     return Array.isArray(parsed?.memories) ? `${start} · ${parsed.memories.length} 条` : start
-  },
-  parameters: {
-    type: 'object',
-    properties: {
-      query: { type: 'string', description: '可选，按关键词筛选相关记忆；省略时列出全部当前有效记忆' }
-    }
   },
   async execute(args) {
     const query = typeof args.query === 'string' ? args.query.trim() : ''

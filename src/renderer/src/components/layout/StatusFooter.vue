@@ -1,8 +1,6 @@
 <template>
   <footer class="status-footer">
     <LookCapsule />
-    <ReorganizeButton />
-    <OrganizeButton />
     <RatingProgress />
     <span class="status-footer__grow" aria-hidden="true" />
     <span class="status-footer__item">

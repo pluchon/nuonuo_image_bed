@@ -26,7 +26,7 @@ import { decideCategoryProposal, getCategoryProposal } from '../services/ai/cate
 import { scheduleEmbedding } from '../services/ai/embeddingService'
 import { cancelAllLooks, getLookState, getSuggestionRefreshStatus, lookNow, refreshSuggestion, retryLook } from '../services/ai/lookService'
 import { predictNext } from '../services/ai/nextPrediction'
-import { approveOrganize, cancelOrganize, estimateOrganize, getOrganizeState, startOrganize } from '../services/ai/organizeService'
+import { approveOrganize, cancelOrganize, estimateOrganize, getOrganizeState, startOrganize, triggerEarlyPlan } from '../services/ai/organizeService'
 import {
   estimateReorganize,
   relookSingleImage,
@@ -173,8 +173,12 @@ export function registerAiIpc(paths: DataPaths): void {
   })
   handle(IpcChannel.lookCancelAll, async () => {
     requireDatabase()
-    if (organizeUsesLookQueue(getOrganizeState().phase)) {
-      throw new BizError('CONFLICT', '请从一键整理停止当前整理')
+    const phase = getOrganizeState().phase
+    if (organizeUsesLookQueue(phase) || phase === 'PLANNING') {
+      const before = (await getLookState()).count
+      await cancelOrganize()
+      const after = (await getLookState()).count
+      return Math.max(0, before - after)
     }
     return cancelAllLooks()
   })
@@ -255,6 +259,10 @@ export function registerAiIpc(paths: DataPaths): void {
   handle(IpcChannel.organizeStart, async () => {
     requireDatabase()
     return startOrganize()
+  })
+  handle(IpcChannel.organizePlanNow, async () => {
+    requireDatabase()
+    return triggerEarlyPlan()
   })
   handle(IpcChannel.organizeApprove, async (_event, plan: unknown) => {
     requireDatabase()

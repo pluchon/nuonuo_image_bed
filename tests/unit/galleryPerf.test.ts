@@ -204,6 +204,60 @@ describe('PG 下推 more 筛选与排序', () => {
     const byName = (await listGallery({ view: 'all', sort: 'name' })).items.map((i) => i.imageId)
     expect(byName).toEqual([1, 3, 2, 5, 4, 7, 6])
   })
+
+  it('distinctByImage 在 PG 侧按代表优先级（在线正常 > 离线正常 > 缺失，同级取最早 fileId）精确去重', async () => {
+    const tempDir = join(dir, 'rep-priority')
+    const onlineRootDir = join(tempDir, 'online')
+    mkdirSync(onlineRootDir, { recursive: true })
+    const offlineRootDir = join(tempDir, 'offline-missing-dir')
+    const { pg } = getDatabase()
+
+    const rOff = (
+      await pg.query<{ id: number }>(
+        `INSERT INTO library_root (kind, name, path) VALUES ('SOURCE', 'rep-off', $1) RETURNING id`,
+        [offlineRootDir]
+      )
+    ).rows[0].id
+    const rOn = (
+      await pg.query<{ id: number }>(
+        `INSERT INTO library_root (kind, name, path) VALUES ('SOURCE', 'rep-on', $1) RETURNING id`,
+        [onlineRootDir]
+      )
+    ).rows[0].id
+
+    const imgId = (
+      await pg.query<{ id: number }>(
+        `INSERT INTO image (content_hash, format, byte_size, thumb_ready) VALUES ('h-rep-prio', 'JPG', 777, 1) RETURNING id`
+      )
+    ).rows[0].id
+    await pg.query(`INSERT INTO image_tag (image_id, tag_id, source, status) VALUES ($1, 1, 'MANUAL', 'ACCEPTED')`, [imgId])
+
+    // 第1条：在线但 MISSING；第2条：离线但 NORMAL；第3条：在线且 NORMAL；第4条：在线且 NORMAL（更晚 fileId）
+    await pg.query(
+      `INSERT INTO image_file (image_id, root_id, rel_path, mtime, status) VALUES
+        ($1, $2, 'missing-online.jpg', now(), 'MISSING'),
+        ($1, $3, 'normal-offline.jpg', now(), 'NORMAL'),
+        ($1, $2, 'normal-online-1.jpg', now(), 'NORMAL'),
+        ($1, $2, 'normal-online-2.jpg', now(), 'NORMAL')`,
+      [imgId, rOn, rOff]
+    )
+
+    const dedupedWithOffline = await findGalleryRows({
+      scope: 'all',
+      recentDays: 30,
+      sort: 'new',
+      distinctByImage: true,
+      offlineRootIds: [rOff]
+    })
+    const picked = dedupedWithOffline.find((r) => r.imageId === imgId)
+    expect(picked?.relPath).toBe('normal-online-1.jpg')
+    expect(dedupedWithOffline.filter((r) => r.imageId === imgId)).toHaveLength(1)
+
+    // listGallery 应选中 normal-online-1.jpg（offline: false, missing: false）
+    const listed = await listGallery({ view: 'all', sort: 'new' })
+    const item = listed.items.find((i) => i.imageId === imgId)
+    expect(item).toMatchObject({ imageId: imgId, name: 'normal-online-1.jpg', offline: false, missing: false })
+  })
 })
 
 describe('根目录在线状态短 TTL 缓存与破坏性操作实时检查', () => {

@@ -45,6 +45,7 @@ export const AI_IPC_CHANNELS = {
   organizeEstimate: 'organize:estimate',
   organizeDismissEstimate: 'organize:dismissEstimate',
   organizeStart: 'organize:start',
+  organizePlanNow: 'organize:planNow',
   organizeApprove: 'organize:approve',
   organizeCancel: 'organize:cancel',
   reorganizeEstimate: 'reorganize:estimate',
@@ -256,7 +257,7 @@ export interface LookRowVO {
   error: string | null
 }
 
-// 看图队列：总数（含出错的）和前面若干行
+// 看图队列：总数（含出错的）、分状态计数和前面若干行
 export interface LookStateVO {
   count: number
   activity: 'idle' | 'queued' | 'working'
@@ -265,6 +266,10 @@ export interface LookStateVO {
   needsApiKey: boolean
   reorganizing: boolean
   activeImageIds: number[]
+  queuedCount: number
+  runningCount: number
+  batchCount: number
+  failedCount: number
 }
 
 export const SUGGESTION_REFRESH_DEEP_AT = 3
@@ -330,6 +335,7 @@ export interface OrganizeStateVO {
   error: string | null
   // 看图阶段的进度（只在看图中有）
   looked?: OrganizeLookedVO | null
+  earlyPlanReady?: boolean
 }
 
 // 一键整理看图进度：这次要看的图看完了几张

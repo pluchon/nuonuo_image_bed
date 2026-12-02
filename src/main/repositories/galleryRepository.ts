@@ -50,6 +50,10 @@ export interface GalleryFilter {
   more?: MoreFilterDTO
   sort?: SortKey
   now?: Date
+  // 按图片去重，仅返回每个 imageId 的代表文件行（由 PG 侧 DISTINCT ON 完成）
+  distinctByImage?: boolean
+  // 当前离线的目录 id，供 distinctByImage 模式决定代表位置优先级
+  offlineRootIds?: number[]
 }
 
 const ONE_MB = 1024 * 1024
@@ -180,6 +184,14 @@ const ROW_COLUMNS = {
 }
 
 
+// 代表位置排序权重：正常且目录在线(0) > 正常但离线(1) > 缺失(2)，与 pickRepresentative 完全一致
+function representativeRankExpr(offlineRootIds?: number[]): SQL {
+  if (!offlineRootIds || offlineRootIds.length === 0) {
+    return sql`case when ${imageFile.status} = 'NORMAL' then 0 else 2 end`
+  }
+  return sql`case when ${imageFile.status} = 'NORMAL' and not (${imageFile.rootId} = any(${sql.param(offlineRootIds)}::bigint[])) then 0 when ${imageFile.status} = 'NORMAL' then 1 else 2 end`
+}
+
 // 按条件查文件位置：只要未删除、没进回收站的文件和未删除的图片
 export async function findGalleryRows(f: GalleryFilter): Promise<GalleryRow[]> {
   const { db } = getDatabase()
@@ -241,6 +253,28 @@ export async function findGalleryRows(f: GalleryFilter): Promise<GalleryRow[]> {
   }
   const taggedColumn =
     f.scope === 'all' ? sql<boolean>`true` : f.scope === 'untagged' ? sql<boolean>`false` : taggedExpr
+  if (f.distinctByImage) {
+    // 先在 CTE 内仅按 (image.id, 优先级, file.id) 挑选每张图的代表 fileId，避免携带大列排序与多副本重复传输
+    const picked = db.$with('picked').as(
+      db
+        .selectDistinctOn([image.id], {
+          fileId: imageFile.id
+        })
+        .from(imageFile)
+        .innerJoin(image, eq(image.id, imageFile.imageId))
+        .innerJoin(libraryRoot, eq(libraryRoot.id, imageFile.rootId))
+        .where(and(...conds))
+        .orderBy(asc(image.id), representativeRankExpr(f.offlineRootIds), asc(imageFile.id))
+    )
+    return db
+      .with(picked)
+      .select({ ...ROW_COLUMNS, tagged: taggedColumn })
+      .from(picked)
+      .innerJoin(imageFile, eq(imageFile.id, picked.fileId))
+      .innerJoin(image, eq(image.id, imageFile.imageId))
+      .innerJoin(libraryRoot, eq(libraryRoot.id, imageFile.rootId))
+      .orderBy(...orderColumns(f.sort))
+  }
   return db
     .select({ ...ROW_COLUMNS, tagged: taggedColumn })
     .from(imageFile)

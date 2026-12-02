@@ -44,7 +44,7 @@ describe('ltm://thumb 协议内存 LRU 缓存', () => {
     expect(reader).toHaveBeenCalledTimes(1)
   })
 
-  it('超出 16 MiB 总字节上限时按 LRU 淘汰最久未用项，并保留刚命中的 MRU 项', async () => {
+  it('超出 48 MiB 总字节上限时按 LRU 淘汰最久未用项，并保留刚命中的 MRU 项', async () => {
     const chunkSize = THUMB_CACHE_MAX_SINGLE_BYTES
     const capacity = THUMB_CACHE_MAX_BYTES / chunkSize
     const reader = vi.fn(async (filePath: string) => {
@@ -75,7 +75,7 @@ describe('ltm://thumb 协议内存 LRU 缓存', () => {
     expect(reader).toHaveBeenCalledTimes(capacity + 2)
   })
 
-  it('超出 400 条目上限时按 LRU 淘汰最久未用项', async () => {
+  it('超出 1200 条目上限时按 LRU 淘汰最久未用项', async () => {
     const reader = vi.fn(async () => new Uint8Array([1, 2, 3, 4]))
 
     for (let i = 0; i < THUMB_CACHE_MAX_ENTRIES; i++) {
@@ -168,6 +168,69 @@ describe('ltm://thumb 协议内存 LRU 缓存', () => {
       expect(afterClear.status).toBe(404)
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('同一缩略图并发请求去重只读 1 次磁盘，且各自返回独立的 Response', async () => {
+    expect(THUMB_CACHE_MAX_BYTES).toBe(48 * 1024 * 1024)
+    expect(THUMB_CACHE_MAX_ENTRIES).toBe(1200)
+
+    const name = hashName(5001)
+    const payload = new Uint8Array([0x52, 0x49, 0x46, 0x46, 9, 8, 7, 6])
+    let releaseRead!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    const reader = vi.fn(async () => {
+      await gate
+      return payload
+    })
+
+    const pending = Promise.all(Array.from({ length: 10 }, () => handleThumbRequest('/thumbs', name, reader)))
+    releaseRead()
+    const responses = await pending
+
+    expect(reader).toHaveBeenCalledTimes(1)
+    for (const res of responses) {
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Type')).toBe('image/webp')
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(payload)
+    }
+
+    // 后续请求直接命中 LRU，不再次读盘
+    const cachedRes = await handleThumbRequest('/thumbs', name, reader)
+    expect(cachedRes.status).toBe(200)
+    expect(reader).toHaveBeenCalledTimes(1)
+  })
+
+  it('并发请求缺失文件或超大缩略图同样只读 1 次磁盘且各自返回独立响应', async () => {
+    const missingName = hashName(5002)
+    const missingReader = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 15))
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    })
+    const missingResponses = await Promise.all([
+      handleThumbRequest('/thumbs', missingName, missingReader),
+      handleThumbRequest('/thumbs', missingName, missingReader),
+      handleThumbRequest('/thumbs', missingName, missingReader)
+    ])
+    expect(missingReader).toHaveBeenCalledTimes(1)
+    expect(missingResponses.every((r) => r.status === 404)).toBe(true)
+
+    const bigName = hashName(5003)
+    const bigBytes = new Uint8Array(THUMB_CACHE_MAX_SINGLE_BYTES + 16).fill(5)
+    const bigReader = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 15))
+      return bigBytes
+    })
+    const bigResponses = await Promise.all([
+      handleThumbRequest('/thumbs', bigName, bigReader),
+      handleThumbRequest('/thumbs', bigName, bigReader)
+    ])
+    expect(bigReader).toHaveBeenCalledTimes(1)
+    for (const r of bigResponses) {
+      expect(r.status).toBe(200)
+      expect((await r.arrayBuffer()).byteLength).toBe(bigBytes.byteLength)
     }
   })
 })

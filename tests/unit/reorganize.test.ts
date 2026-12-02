@@ -9,6 +9,7 @@ const chatCallMock = vi.fn()
 const searchCallMock = vi.fn()
 const scheduleLookMock = vi.fn()
 const pushLookStateMock = vi.fn(async () => undefined)
+const cancelAllLooksMock = vi.fn(async () => 0)
 
 vi.mock('../../src/main/services/ai/bailianClient', () => ({
   chatCall: chatCallMock,
@@ -19,7 +20,8 @@ vi.mock('../../src/main/services/ai/bailianClient', () => ({
 
 vi.mock('../../src/main/services/ai/lookService', () => ({
   scheduleLook: scheduleLookMock,
-  pushLookState: pushLookStateMock
+  pushLookState: pushLookStateMock,
+  cancelAllLooks: cancelAllLooksMock
 }))
 
 vi.mock('electron', () => ({ clipboard: {}, ClipboardItem: class {}, nativeImage: {}, shell: {} }))
@@ -414,5 +416,17 @@ describe('重新整理（估算、归回源目录、参考上下文重看）', (
     const relookOne = await reorg.relookSingleImage(2)
     expect(relookOne.enqueued).toBe(1)
     await expect(reorg.relookSingleImage(2)).rejects.toMatchObject({ code: 'CONFLICT' })
+
+    // rememberLookBatch 与 attachLookBatch 不能抹掉 { reorganize: true } 标志
+    const { rememberLookBatch, attachLookBatch } = await import('../../src/main/repositories/aiResultRepository')
+    const relookJobId = Number(
+      (await pg.query<{ id: number }>(`SELECT id FROM ai_job WHERE kind = 'LOOK' AND image_id = 2 AND status = 'QUEUED'`)).rows[0].id
+    )
+    expect(await rememberLookBatch([relookJobId], 'file-reorg-1')).toBe(true)
+    const afterRemember = (await pg.query<{ payload: unknown }>(`SELECT payload FROM ai_job WHERE id = $1`, [relookJobId])).rows[0].payload
+    expect(afterRemember).toEqual({ reorganize: true, lookBatchFileId: 'file-reorg-1' })
+    await attachLookBatch([relookJobId], 'batch-reorg-1')
+    const afterAttach = (await pg.query<{ payload: unknown; remote_id: string | null }>(`SELECT payload, remote_id FROM ai_job WHERE id = $1`, [relookJobId])).rows[0]
+    expect(afterAttach).toEqual({ remote_id: 'batch-reorg-1', payload: { reorganize: true } })
   })
 })
