@@ -31,6 +31,16 @@ import {
   type AiJobEntity
 } from '../../repositories/aiResultRepository'
 import { getBailianClient, recordBatchUsage } from './bailianClient'
+import {
+  batchSubmitKey,
+  isCloudAvailable,
+  recordCloudFailure,
+  recordCloudSuccess,
+  releaseBatchSubmit,
+  resetBatchSubmits,
+  resetCloudCircuit,
+  tryAcquireBatchSubmit
+} from './budgetGuard'
 import { type LocalClues, type localClues } from './localClues'
 import { LOOK_RULES, lookTail } from './lookPrompt'
 import { profileOfConversation } from './profileService'
@@ -441,6 +451,7 @@ export function createLookBatchManager(ctx: LookBatchContext): LookBatchManager 
         { input_file_id: fileId, endpoint: '/v1/chat/completions', completion_window: '24h' },
         { timeout: BATCH_READ_TIMEOUT_MS, signal }
       )
+      recordCloudSuccess('look')
       if (isCancelled(generation)) {
         if (!ctx.isStopping()) {
           void cancelRemoteBatches([batch.id], []).catch((err: unknown) => log.warn('异步撤销已取消批次失败', err))
@@ -453,6 +464,7 @@ export function createLookBatchManager(ctx: LookBatchContext): LookBatchManager 
       if (isCancelled(generation) || signal.aborted) {
         return
       }
+      recordCloudFailure('look', undefined, err)
       // 请求超时也可能已在云端创建成功。使用上传文件 ID 对账，避免重复计费。
       log.warn('批量提交结果待确认，将核对云端任务', err)
       retryingBatches.add(fileId)
@@ -502,21 +514,46 @@ export function createLookBatchManager(ctx: LookBatchContext): LookBatchManager 
           prepared = prepared.filter((entry) => allowed.has(entry.job.imageId!))
         }
         if (isCancelled(generation) || !prepared.length) continue
-        const client = getBailianClient()
-        const upload = await client.files.create({ file: createReadStream(file), purpose: 'batch' }, { signal })
-        if (isCancelled(generation)) return
-        const registration = registerLookBatch(
-          client,
-          prepared.map((entry) => entry.job.id),
-          upload.id,
-          generation,
-          signal
-        )
-        batchRegistration = registration
+        if (!isCloudAvailable('look')) break
+        const imageIds = prepared.map((entry) => entry.job.imageId).filter((id): id is number => id !== null)
+        const submitKey = batchSubmitKey(imageIds)
+        if (submitKey && !tryAcquireBatchSubmit(submitKey)) {
+          log.warn('检测到同一批看图任务在幂等窗口内重复提交，已跳过', { imageCount: imageIds.length })
+          continue
+        }
+        let keepDedupWindow = true
         try {
-          await registration
+          const client = getBailianClient()
+          const upload = await client.files.create({ file: createReadStream(file), purpose: 'batch' }, { signal })
+          if (isCancelled(generation)) {
+            keepDedupWindow = false
+            return
+          }
+          recordCloudSuccess('look')
+          const registration = registerLookBatch(
+            client,
+            prepared.map((entry) => entry.job.id),
+            upload.id,
+            generation,
+            signal
+          )
+          batchRegistration = registration
+          try {
+            await registration
+          } finally {
+            batchRegistration = null
+          }
+        } catch (err) {
+          if (isCancelled(generation) || signal.aborted) {
+            keepDedupWindow = false
+          } else {
+            recordCloudFailure('look', undefined, err)
+          }
+          throw err
         } finally {
-          batchRegistration = null
+          if (submitKey) {
+            releaseBatchSubmit(submitKey, keepDedupWindow)
+          }
         }
       } catch (err) {
         if (!isCancelled(generation) && !signal.aborted) {
@@ -814,7 +851,10 @@ export function createLookBatchManager(ctx: LookBatchContext): LookBatchManager 
       if (packingIds.size > 0 || hasRemote) {
         throw new BizError('CONFLICT', '请等批量看图结束后再更换百炼 API Key')
       }
-      return await save()
+      const res = await save()
+      resetCloudCircuit()
+      resetBatchSubmits()
+      return res
     } finally {
       changingBailianKey = false
     }

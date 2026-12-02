@@ -42,6 +42,7 @@ import {
 import { findTagNamesOf, findVocabulary } from '../../repositories/aiSearchRepository'
 import { getVisualHintsForLook } from '../rating/ratingService'
 import { searchCall } from './bailianClient'
+import { getCloudCircuitState, resetBatchSubmits, resetCloudCircuit } from './budgetGuard'
 import { localClues, type LocalClues } from './localClues'
 import {
   createLookBatchManager,
@@ -96,8 +97,24 @@ const shutdownAbort = new AbortController()
 let runAbort = new AbortController()
 let cancelGeneration = 0
 let realtimePrefix: { value: Promise<string>; lastUse: number } | undefined
+let circuitRetryTimer: ReturnType<typeof setTimeout> | null = null
 // 正在实时看的任务
 const runningIds = new Set<number>()
+
+function clearCircuitRetryTimer(): void {
+  if (circuitRetryTimer) {
+    clearTimeout(circuitRetryTimer)
+    circuitRetryTimer = null
+  }
+}
+
+function scheduleCircuitRetry(delayMs: number): void {
+  if (circuitRetryTimer || stopping || suspended) return
+  circuitRetryTimer = setTimeout(() => {
+    circuitRetryTimer = null
+    scheduleLook()
+  }, Math.max(100, delayMs))
+}
 
 function currentRunSignal(): AbortSignal {
   if (typeof AbortSignal.any === 'function') {
@@ -229,6 +246,9 @@ export async function getLookState(): Promise<LookStateVO> {
 // 密钥恢复后继续处理原队列，包括已经提交、等待查询结果的批次。
 export async function onLookKeyChanged(): Promise<void> {
   if (!config || stopping || !isDatabaseOpen()) return
+  clearCircuitRetryTimer()
+  resetCloudCircuit()
+  resetBatchSubmits()
   await pushState()
   if (cloudReady()) {
     batch.schedulePoll(0)
@@ -520,6 +540,7 @@ async function lookOne(job: AiJobEntity, generation: number, signal: AbortSignal
 }
 
 function isRetryableLookTimeout(err: unknown): boolean {
+  if (err instanceof BizError) return false
   const failure = err as (CloudLookError & { error?: CloudLookError }) | null
   if (failure?.status === 401 || failure?.status === 403 || failure?.status === 429) return false
   const classified = lookError(err)
@@ -527,6 +548,7 @@ function isRetryableLookTimeout(err: unknown): boolean {
 }
 
 function lookError(err: unknown): LookErrorClassification {
+  if (err instanceof BizError) return { message: err.message }
   const failure = err as (CloudLookError & { error?: CloudLookError }) | null
   const message = `${failure?.message ?? ''} ${failure?.error?.message ?? ''}`
   const details = `${failure?.code ?? ''} ${failure?.type ?? ''} ${failure?.error?.code ?? ''} ${failure?.error?.type ?? ''} ${message} ${failure?.name ?? ''}`
@@ -549,6 +571,12 @@ export function scheduleLook(): void {
   if (!config || stopping || suspended || !cloudReady()) {
     return
   }
+  const circuit = getCloudCircuitState('look')
+  if (circuit.open) {
+    scheduleCircuitRetry(circuit.remainingMs)
+    return
+  }
+  clearCircuitRetryTimer()
   void fillRealtime().catch((err: unknown) => log.error('看图队列出错', err))
   batch.scheduleSubmission()
 }
@@ -637,6 +665,8 @@ export async function lookNow(imageId: number): Promise<void> {
 // 全部取消：递增代际并立即中止实时/打包请求，毫秒级清空本地队列，异步撤销云端在途批次
 export async function cancelAllLooks(): Promise<number> {
   cancelGeneration++
+  clearCircuitRetryTimer()
+  resetBatchSubmits()
   runAbort.abort()
   runAbort = new AbortController()
   const { cancelled, remoteIds, pendingFileIds } = await cancelAllOpenLookJobs()
@@ -702,12 +732,16 @@ export function changeLookBatchKey<T>(save: () => Promise<T>): Promise<T> {
 // 系统休眠时暂停轮询与新任务调度，不破坏进行中的状态
 export function pauseLookForSuspend(): void {
   suspended = true
+  clearCircuitRetryTimer()
   batch.clearPollTimer()
 }
 
 // 系统唤醒后恢复看图队列与批量轮询
 export function resumeLookAfterSuspend(): void {
   suspended = false
+  clearCircuitRetryTimer()
+  resetCloudCircuit('look')
+  resetBatchSubmits()
   scheduleLook()
   if (config && !stopping && cloudReady()) {
     batch.schedulePoll(PIPELINE_POLICY.batchRetryMs)
@@ -723,6 +757,7 @@ export function isLookBusy(): boolean {
 export function stopLook(): Promise<void> {
   if (shutdown) return shutdown
   stopping = true
+  clearCircuitRetryTimer()
   shutdownAbort.abort()
   runAbort.abort()
   batch.clearPollTimer()

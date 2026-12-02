@@ -87,6 +87,35 @@ export function resetThumbCachePolicy(): void {
   Object.assign(THUMB_CACHE_POLICY, DEFAULT_THUMB_CACHE_POLICY)
 }
 
+// 云端防重复计费、熔断与单轮调用预算集中策略
+export interface BudgetPolicy {
+  circuitBaseMs: number
+  circuitMaxMs: number
+  circuitFailureThreshold: number
+  maxModelCallsPerTurn: number
+  batchSubmitDedupMs: number
+}
+
+export const DEFAULT_BUDGET_POLICY: Readonly<BudgetPolicy> = {
+  circuitBaseMs: 30_000,
+  circuitMaxMs: 60_000,
+  circuitFailureThreshold: 3,
+  maxModelCallsPerTurn: 12,
+  batchSubmitDedupMs: 5_000
+}
+
+export const BUDGET_POLICY: BudgetPolicy = { ...DEFAULT_BUDGET_POLICY }
+
+/** 测试辅助：局部覆写预算与熔断策略 */
+export function setBudgetPolicy(patch: Partial<BudgetPolicy>): void {
+  Object.assign(BUDGET_POLICY, patch)
+}
+
+/** 测试辅助：恢复默认预算与熔断策略 */
+export function resetBudgetPolicy(): void {
+  Object.assign(BUDGET_POLICY, DEFAULT_BUDGET_POLICY)
+}
+
 // 助手常驻前缀的标签轮廓上限：渐进披露，避免全库标签挤占纯聊天上下文
 export const PROFILE_VOCAB_PREVIEW_MAX = 30
 export const PROFILE_CATEGORY_PREVIEW_MAX = 8

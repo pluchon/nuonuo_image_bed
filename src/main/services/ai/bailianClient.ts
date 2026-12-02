@@ -3,6 +3,15 @@ import type { AiReplyCacheUsage } from '@shared/api'
 import { BAILIAN_CONFIG, CACHE_HIT_CHECK, CHAT_SAMPLING, readCloudCredentials } from '../../config/cloudConfig'
 import { getLogger } from '../../common/logger'
 import { findRecentUsage, insertApiUsage } from '../../repositories/apiUsageRepository'
+import {
+  assertCloudAvailable,
+  isAbortLikeError,
+  readCloudErrorStatus,
+  recordCloudFailure,
+  recordCloudSuccess,
+  resetCloudCircuit,
+  type CloudScope
+} from './budgetGuard'
 import { assertCacheMarks, type PromptMessage } from './promptPrefix'
 import { collectSearchSources, type SearchSource } from './searchSources'
 import {
@@ -26,6 +35,9 @@ export function getBailianClient(): OpenAI {
     throw new Error('未配置百炼 API Key')
   }
   if (client?.apiKey === dashscopeApiKey) return client
+  if (client) {
+    resetCloudCircuit()
+  }
   client = new OpenAI({
     apiKey: dashscopeApiKey,
     baseURL: BAILIAN_CONFIG.baseURL,
@@ -33,6 +45,10 @@ export function getBailianClient(): OpenAI {
     maxRetries: 0
   })
   return client
+}
+
+function cloudScopeOf(kind: ApiKind): CloudScope {
+  return kind === 'look' ? 'look' : kind === 'chat' ? 'chat' : kind
 }
 
 // 一次调用的记账信息
@@ -138,6 +154,8 @@ function readReasoningContent(message: unknown): string | undefined {
 // Chat Completions 调用：按需配置思考与采样参数，固定工具集，调用后记账
 export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
   assertCacheMarks(input.messages)
+  const scope = cloudScopeOf(input.kind)
+  assertCloudAvailable(scope)
   const t0 = Date.now()
   try {
     const defaultChatSampling = input.kind === 'chat' && !input.requiredTool && !input.enableThinking
@@ -181,6 +199,7 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
         const res = (await response.json()) as OpenAI.Chat.Completions.ChatCompletion
         const usage = normalizeChatUsage(res.usage)
         await record(input, usage, Date.now() - t0)
+        recordCloudSuccess(scope)
         const choice = res.choices[0]
         if (typeof choice.message.content === 'string' && choice.message.content.length > 0) {
           input.onDelta(choice.message.content)
@@ -235,6 +254,7 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
       }
       const usage = normalizeChatUsage(rawUsage)
       await record(input, usage, Date.now() - t0)
+      recordCloudSuccess(scope)
       return {
         message,
         finishReason,
@@ -249,6 +269,7 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
     })
     const usage = normalizeChatUsage(res.usage)
     await record(input, usage, Date.now() - t0)
+    recordCloudSuccess(scope)
     const choice = res.choices[0]
     const reasoningContent = readReasoningContent(choice.message)
     return {
@@ -259,6 +280,9 @@ export async function chatCall(input: ChatCallInput): Promise<ChatCallResult> {
       ...(reasoningContent ? { reasoningContent } : {})
     }
   } catch (err) {
+    if (!input.signal?.aborted && !isAbortLikeError(err)) {
+      recordCloudFailure(scope, readCloudErrorStatus(err), err)
+    }
     await record(input, EMPTY_USAGE, Date.now() - t0, errorText(err))
     throw err
   }
@@ -315,6 +339,8 @@ export async function searchCall(
     signal?: AbortSignal
   }
 ): Promise<SearchCallResult> {
+  const scope = cloudScopeOf(meta.kind)
+  assertCloudAvailable(scope)
   const t0 = Date.now()
   try {
     const content: unknown[] = [{ type: 'input_text', text: meta.text }]
@@ -343,6 +369,7 @@ export async function searchCall(
       const res = (await response.json()) as RawResponsePayload
       const usage = normalizeResponsesUsage(res.usage, res.tool_usage)
       await record(meta, usage, Date.now() - t0)
+      recordCloudSuccess(scope)
       return { text: extractResponseText(res), sources: collectSearchSources(res.output), usage }
     }
 
@@ -362,10 +389,14 @@ export async function searchCall(
     }
     const usage = normalizeResponsesUsage(completed?.usage, completed?.tool_usage)
     await record(meta, usage, Date.now() - t0)
+    recordCloudSuccess(scope)
     const text = extractResponseText(completed) || streamedText
     return { text, sources: collectSearchSources(completed?.output), usage }
   } catch (err) {
-    if (!meta.signal?.aborted) await record(meta, EMPTY_USAGE, Date.now() - t0, errorText(err))
+    if (!meta.signal?.aborted && !isAbortLikeError(err)) {
+      recordCloudFailure(scope, readCloudErrorStatus(err), err)
+      await record(meta, EMPTY_USAGE, Date.now() - t0, errorText(err))
+    }
     throw err
   }
 }
