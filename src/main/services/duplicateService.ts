@@ -11,6 +11,7 @@ import { THUMB_FAILED, THUMB_READY } from '../repositories/imageRepository'
 const SIMILAR_COSINE_THRESHOLD = 0.94
 const ASPECT_DIFF_MAX = 0.15
 const LOSSLESS_FORMATS = new Set(['PNG', 'BMP', 'RAW', 'TIFF'])
+export const UNIT_VECTOR_CACHE_MAX_ENTRIES = 25_000
 
 export interface DuplicateSourceRecord {
   imageId: number
@@ -33,7 +34,7 @@ export interface DuplicateSourceRecord {
 
 interface NormalizedCandidate {
   rep: DuplicateSourceRecord
-  unitVector: Float64Array
+  unitVector: Float32Array
   aspect: number
   locations: Array<{ dirKey: string; stemKey: string; format: string }>
 }
@@ -58,7 +59,7 @@ function toDuplicateItem(record: DuplicateSourceRecord, recommended: boolean): D
   }
 }
 
-function toUnitVector(values: readonly number[]): Float64Array | null {
+function toUnitVector(values: readonly number[]): Float32Array | null {
   if (values.length === 0) return null
   let normSq = 0
   for (let i = 0; i < values.length; i++) {
@@ -68,14 +69,14 @@ function toUnitVector(values: readonly number[]): Float64Array | null {
   }
   if (normSq <= 0) return null
   const invNorm = 1 / Math.sqrt(normSq)
-  const out = new Float64Array(values.length)
+  const out = new Float32Array(values.length)
   for (let i = 0; i < values.length; i++) {
     out[i] = values[i] * invNorm
   }
   return out
 }
 
-function dotProduct(a: Float64Array, b: Float64Array): number {
+function dotProduct(a: Float32Array, b: Float32Array): number {
   if (a.length !== b.length) return 0
   let sum = 0
   for (let i = 0; i < a.length; i++) {
@@ -143,6 +144,51 @@ interface DuplicateCacheSignature {
 }
 
 let duplicateCache: { sig: DuplicateCacheSignature; result: DuplicateScanVO } | null = null
+let unitVectorScope: { dbDir: string; model: string } | null = null
+const unitVectorCache = new Map<number, { updatedAt: number; vec: Float32Array }>()
+
+function syncUnitVectorScope(dbDir: string, model: string): void {
+  if (!unitVectorScope || unitVectorScope.dbDir !== dbDir || unitVectorScope.model !== model) {
+    unitVectorCache.clear()
+    unitVectorScope = { dbDir, model }
+  }
+}
+
+function getOrNormalizeUnitVector(imageId: number, updatedAt: number, raw: readonly number[]): Float32Array | null {
+  const hit = unitVectorCache.get(imageId)
+  if (hit && hit.updatedAt === updatedAt) {
+    unitVectorCache.delete(imageId)
+    unitVectorCache.set(imageId, hit)
+    return hit.vec
+  }
+  const vec = toUnitVector(raw)
+  if (!vec) return null
+  if (hit) {
+    unitVectorCache.delete(imageId)
+  } else if (unitVectorCache.size >= UNIT_VECTOR_CACHE_MAX_ENTRIES) {
+    const oldest = unitVectorCache.keys().next().value
+    if (oldest !== undefined) {
+      unitVectorCache.delete(oldest)
+    }
+  }
+  unitVectorCache.set(imageId, { updatedAt, vec })
+  return vec
+}
+
+/** 清空按 (dbDir, model) 作用域缓存的归一化向量。 */
+export function clearUnitVectorCache(): void {
+  unitVectorCache.clear()
+  unitVectorScope = null
+}
+
+/** 读取归一化向量缓存当前作用域与条目数（供测试观测）。 */
+export function getUnitVectorCacheStats(): { dbDir: string | null; model: string | null; size: number } {
+  return {
+    dbDir: unitVectorScope?.dbDir ?? null,
+    model: unitVectorScope?.model ?? null,
+    size: unitVectorCache.size
+  }
+}
 
 function sameSignature(a: DuplicateCacheSignature, b: DuplicateCacheSignature): boolean {
   return (
@@ -222,7 +268,8 @@ export function pruneDuplicateCache(deletedFileIds: readonly number[]): void {
  */
 export function clusterDuplicates(
   records: DuplicateSourceRecord[],
-  embeddings: ReadonlyMap<number, readonly number[]>
+  embeddings: ReadonlyMap<number, readonly number[]>,
+  preNormalized?: ReadonlyMap<number, Float32Array>
 ): DuplicateScanVO {
   const normalRecords = records.filter((r) => r.status === 'NORMAL')
   const groups: DuplicateGroupVO[] = []
@@ -259,8 +306,9 @@ export function clusterDuplicates(
     if (rep.isR18 || rep.width === null || rep.height === null || rep.width <= 0 || rep.height <= 0) {
       continue
     }
-    const rawVec = embeddings.get(imageId)
-    const unitVector = rawVec ? toUnitVector(rawVec) : null
+    const cachedUnit = preNormalized?.get(imageId)
+    const rawVec = cachedUnit ? undefined : embeddings.get(imageId)
+    const unitVector = cachedUnit ?? (rawVec ? toUnitVector(rawVec) : null)
     if (!unitVector) continue
     candidates.push({
       rep,
@@ -273,6 +321,9 @@ export function clusterDuplicates(
       }))
     })
   }
+
+  // 按宽高比升序排列：内层 (cj.aspect - ci.aspect) / cj.aspect > ASPECT_DIFF_MAX 后可立即 break 剪枝
+  candidates.sort((a, b) => a.aspect - b.aspect || a.rep.imageId - b.rep.imageId)
 
   const n = candidates.length
   const parent = Array.from({ length: n }, (_, i) => i)
@@ -292,10 +343,11 @@ export function clusterDuplicates(
   for (let i = 0; i < n; i++) {
     const ci = candidates[i]
     for (let j = i + 1; j < n; j++) {
-      if (find(i) === find(j)) continue
       const cj = candidates[j]
-      const aspectDiff = Math.abs(ci.aspect - cj.aspect) / Math.max(ci.aspect, cj.aspect)
-      if (aspectDiff > ASPECT_DIFF_MAX) continue
+      if ((cj.aspect - ci.aspect) / cj.aspect > ASPECT_DIFF_MAX) {
+        break
+      }
+      if (find(i) === find(j)) continue
       if (isRawJpgPair(ci, cj)) continue
       if (dotProduct(ci.unitVector, cj.unitVector) >= SIMILAR_COSINE_THRESHOLD) {
         union(i, j)
@@ -329,7 +381,7 @@ export function clusterDuplicates(
 }
 
 /**
- * 扫描图库中的完全重复副本与高相似图组（支持按图库版本与 embedding 版本缓存复用）。
+ * 扫描图库中的完全重复副本与高相似图组（支持按图库版本、embedding 版本与归一化向量缓存复用）。
  */
 export async function findDuplicates(options?: DuplicateFindOptionsDTO): Promise<DuplicateScanVO> {
   const sig = await readDuplicateSignature()
@@ -364,19 +416,23 @@ export async function findDuplicates(options?: DuplicateFindOptionsDTO): Promise
       .where(and(eq(imageFile.deleteState, 0), eq(imageFile.status, 'NORMAL'), eq(image.deleteState, 0), eq(libraryRoot.deleteState, 0)))
       .orderBy(asc(imageFile.id)),
     db
-      .select({ imageId: imageEmbedding.imageId, embedding: imageEmbedding.embedding })
+      .select({ imageId: imageEmbedding.imageId, embedding: imageEmbedding.embedding, updateTime: imageEmbedding.updateTime })
       .from(imageEmbedding)
       .where(and(eq(imageEmbedding.deleteState, 0), eq(imageEmbedding.model, EMBEDDING_CONFIG.model)))
   ])
 
-  const embeddings = new Map<number, number[]>()
+  syncUnitVectorScope(sig.dbDir, sig.model)
+  const unitVectors = new Map<number, Float32Array>()
   for (const row of embRows) {
-    if (Array.isArray(row.embedding)) {
-      embeddings.set(row.imageId, row.embedding)
+    if (!Array.isArray(row.embedding)) continue
+    const updatedAt = row.updateTime instanceof Date ? row.updateTime.getTime() : new Date(row.updateTime).getTime()
+    const vec = getOrNormalizeUnitVector(row.imageId, updatedAt, row.embedding)
+    if (vec) {
+      unitVectors.set(row.imageId, vec)
     }
   }
 
-  const result = clusterDuplicates(records, embeddings)
+  const result = clusterDuplicates(records, new Map(), unitVectors)
   duplicateCache = { sig, result: cloneDuplicateScan(result) }
   return result
 }

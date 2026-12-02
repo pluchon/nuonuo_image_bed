@@ -45,6 +45,52 @@ function errText(err: unknown): string {
 // 每次查询的序号：只采用最后一次查询的结果
 let querySeq = 0
 let detailSeq = 0
+let detailEpoch = 0
+
+const DETAIL_CACHE_MAX_ENTRIES = 32
+const detailCache = new Map<number, ImageDetailVO>()
+
+function getCachedDetail(id: number): ImageDetailVO | undefined {
+  const hit = detailCache.get(id)
+  if (!hit) return undefined
+  detailCache.delete(id)
+  detailCache.set(id, hit)
+  return hit
+}
+
+function setCachedDetail(detail: ImageDetailVO): void {
+  if (detailCache.has(detail.imageId)) {
+    detailCache.delete(detail.imageId)
+  } else if (detailCache.size >= DETAIL_CACHE_MAX_ENTRIES) {
+    const oldest = detailCache.keys().next().value
+    if (oldest !== undefined) {
+      detailCache.delete(oldest)
+    }
+  }
+  detailCache.set(detail.imageId, detail)
+}
+
+function invalidateDetailCache(ids?: readonly number[]): void {
+  detailEpoch += 1
+  if (!ids) {
+    detailCache.clear()
+    return
+  }
+  for (const id of ids) {
+    detailCache.delete(id)
+  }
+}
+
+function patchDetailCache(id: number, patch: Partial<GalleryItemVO>): void {
+  const hit = detailCache.get(id)
+  if (hit) {
+    detailCache.set(id, { ...hit, ...patch })
+  }
+}
+
+export function clearGalleryDetailCache(): void {
+  invalidateDetailCache()
+}
 
 // 图片网格：查询条件、列表、选中状态、详情、缩略图档位
 export const useGalleryStore = defineStore('gallery', {
@@ -129,6 +175,7 @@ export const useGalleryStore = defineStore('gallery', {
     },
     // 切换视图时先撤下旧结果，避免新目录查询缓慢或失败时仍能操作上一目录的图片。
     resetFilters(): void {
+      invalidateDetailCache()
       this.items = []
       this.loaded = false
       this.error = ''
@@ -155,6 +202,7 @@ export const useGalleryStore = defineStore('gallery', {
         if (seq !== querySeq) {
           return
         }
+        invalidateDetailCache()
         this.items = items
         this.error = ''
         this.loaded = true
@@ -194,7 +242,7 @@ export const useGalleryStore = defineStore('gallery', {
         }
       }
     },
-    // 读详情面板要显示的那张
+    // 读详情面板要显示的那张（优先命中模块级 LRU 缓存，切图/回看零延迟）
     async loadDetail(): Promise<void> {
       const id = this.multi ? null : this.primary
       const seq = ++detailSeq
@@ -216,8 +264,18 @@ export const useGalleryStore = defineStore('gallery', {
         }
         return
       }
+      const cached = getCachedDetail(id)
+      if (cached) {
+        this.detail = cached
+        this.detailError = ''
+        return
+      }
+      const epoch = detailEpoch
       try {
         const detail = await fetchImageDetail(id)
+        if (epoch === detailEpoch) {
+          setCachedDetail(detail)
+        }
         if (seq === detailSeq) {
           this.detail = detail
           this.detailError = ''
@@ -332,6 +390,7 @@ export const useGalleryStore = defineStore('gallery', {
     },
     // 改完之后刷新：列表（名字、是否打过标签、是否还在这个视图里）、详情、侧栏计数、标签字典
     async afterEdit(): Promise<void> {
+      invalidateDetailCache()
       await Promise.all([this.load(), useLibraryStore().load(), useTagsStore().load()])
     },
     // 本地移除若干张图，按与 load() 一致的规则更新选中并同步清理或刷新详情
@@ -339,6 +398,7 @@ export const useGalleryStore = defineStore('gallery', {
       if (imageIds.length === 0) {
         return
       }
+      invalidateDetailCache(imageIds)
       const prevMap = this.byIdMap
       const removed = new Set<number>()
       for (const id of imageIds) {
@@ -379,8 +439,9 @@ export const useGalleryStore = defineStore('gallery', {
     removeItemsLocally(ids: number[]): void {
       this.removeImagesLocal(ids)
     },
-    // O(1) 定位单张图并替换 shallowRef 数组引用触发最小响应式刷新，同步更新 detail
+    // O(1) 定位单张图并替换 shallowRef 数组引用触发最小响应式刷新，同步更新 detail 与 detailCache
     patchItem(imageId: number, patch: Partial<GalleryItemVO>): void {
+      patchDetailCache(imageId, patch)
       const current = this.byIdMap.get(imageId)
       if (!current) {
         return
@@ -418,6 +479,7 @@ export const useGalleryStore = defineStore('gallery', {
         const nextItems = this.items.slice()
         nextItems[idx] = patched
         this.items = nextItems
+        patchDetailCache(id, patched)
         if (this.detail?.imageId === id) {
           this.detail = { ...this.detail, ...patched }
         }
@@ -446,6 +508,7 @@ export const useGalleryStore = defineStore('gallery', {
         changed = true
         const next = patcher(item)
         nextItems[i] = next
+        patchDetailCache(next.imageId, next)
         if (detailId !== null && next.imageId === detailId) {
           patchedDetail = next
         }
@@ -470,10 +533,12 @@ export const useGalleryStore = defineStore('gallery', {
       }
       try {
         const saved = await renameImage(id, name)
+        invalidateDetailCache([id])
         if (this.q.trim() !== '' || (!this.nameOnly && this.sort === 'name')) {
           await this.load()
         } else if (saved !== null) {
           this.patchItem(id, { name: saved })
+          invalidateDetailCache([id])
           await this.loadDetail()
         } else {
           await this.loadDetail()
@@ -495,6 +560,7 @@ export const useGalleryStore = defineStore('gallery', {
       }
       try {
         await setImagesR18(ids, value)
+        invalidateDetailCache(ids)
         const view = useViewStore().view
         if (view === 'ai' || ((view === 'r18' || this.onlyR18) && value)) {
           await Promise.all([this.load(), useLibraryStore().load()])
@@ -507,6 +573,7 @@ export const useGalleryStore = defineStore('gallery', {
           } else {
             this.patchItemsLocally(ids, (item) => ({ ...item, isR18: value }))
           }
+          invalidateDetailCache(ids)
           await Promise.all([this.loadDetail(), useLibraryStore().load()])
         }
       } catch (err) {
@@ -521,6 +588,7 @@ export const useGalleryStore = defineStore('gallery', {
       }
       try {
         const result = await addImageTag({ imageIds: ids, name, categoryId })
+        invalidateDetailCache(ids)
         if (result.skipped > 0) {
           useToastStore().show(`有 ${result.skipped} 张已经有 ${TAGS_PER_IMAGE} 个标签了，没加上`, 'error')
         }
@@ -536,6 +604,7 @@ export const useGalleryStore = defineStore('gallery', {
           } else {
             this.patchItemsLocally(ids, (item) => ({ ...item, tagged: true }))
           }
+          invalidateDetailCache(ids)
           await Promise.all([this.loadDetail(), useLibraryStore().load(), useTagsStore().load()])
         }
         return true
@@ -552,6 +621,7 @@ export const useGalleryStore = defineStore('gallery', {
       }
       try {
         await removeImageTag(ids, tagId)
+        invalidateDetailCache(ids)
         const view = useViewStore().view
         const hasTagSensitiveFilter = view === 'ai' || this.q.trim() !== '' || this.tagIds.length > 0
         if (hasTagSensitiveFilter || (view === 'all' && ids.length > 1)) {
@@ -612,6 +682,7 @@ export const useGalleryStore = defineStore('gallery', {
       try {
         // ids 可能来自响应式状态（确认框里存的那份），IPC 只能传普通数组
         const res = await deleteImages(query, [...ids])
+        invalidateDetailCache(ids)
         this.removeItemsLocally(ids)
         await Promise.all([useLibraryStore().load(), useTagsStore().load()])
         const text = res.images === 1 ? '已放进系统回收站' : `${res.images} 张图已放进系统回收站`

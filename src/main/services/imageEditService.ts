@@ -8,7 +8,7 @@ import {
   type TagCatalogVO
 } from '@shared/api'
 import { BizError } from '../common/bizError'
-import { bumpLibraryVersion } from '../common/readCache'
+import { bumpLibraryVersion, getCachedTagCatalog, getLibraryVersion, setCachedTagCatalog } from '../common/readCache'
 import { getDatabase } from '../db/client'
 import { recordEvent, recordEvents } from './ai/eventService'
 import { updateDisplayName, updateR18 } from '../repositories/imageRepository'
@@ -56,15 +56,24 @@ async function checkImageIds(raw: unknown): Promise<number[]> {
 
 // 全部分类和标签（含别名、图片数）
 export async function getTagCatalog(): Promise<TagCatalogVO> {
+  const cached = getCachedTagCatalog()
+  if (cached) {
+    return cached
+  }
+  const version = getLibraryVersion()
   const [categories, tags, aliases] = await Promise.all([findCategories(), findTagsWithCount(), findAliases()])
   const aliasMap = new Map<number, string[]>()
   for (const a of aliases) {
     aliasMap.set(a.tagId, [...(aliasMap.get(a.tagId) ?? []), a.name])
   }
-  return {
+  const catalog: TagCatalogVO = {
     categories: categories.map((c) => ({ id: c.id, name: c.name, colorIndex: c.colorIndex, sortOrder: c.sortOrder })),
     tags: tags.map((t) => ({ id: t.id, name: t.name, categoryId: t.categoryId, aliases: aliasMap.get(t.id) ?? [], count: t.count }))
   }
+  if (getLibraryVersion() === version) {
+    setCachedTagCatalog(catalog)
+  }
+  return catalog
 }
 
 // 改名字：去掉首尾空格；清空表示用回文件名；超过 15 个字拒绝（界面上计数变红、不让保存，这里是兜底）。

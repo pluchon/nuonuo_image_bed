@@ -1,5 +1,5 @@
 import { stat } from 'node:fs/promises'
-import { bumpLibraryVersion } from '../common/readCache'
+import { bumpLibraryVersion, invalidateRootDependentCaches } from '../common/readCache'
 
 export const DEFAULT_ROOT_TTL_MS = 2000
 
@@ -31,25 +31,31 @@ export async function offlineRoots(
   const fresh = options?.fresh === true
   const ttlMs = options?.ttlMs ?? (process.env.VITEST ? 0 : DEFAULT_ROOT_TTL_MS)
   const now = options?.now ?? Date.now()
+  let statusChanged = false
   await Promise.all(
     [...roots].map(async ([id, path]) => {
-      if (!fresh && ttlMs > 0) {
-        const cached = rootOnlineCache.get(id)
-        if (cached && cached.path === path && now - cached.checkedAt < ttlMs) {
-          if (!cached.online) {
-            off.add(id)
-          }
-          return
+      const cached = rootOnlineCache.get(id)
+      const prevOnline = cached && cached.path === path ? cached.online : undefined
+      if (!fresh && ttlMs > 0 && cached && cached.path === path && now - cached.checkedAt < ttlMs) {
+        if (!cached.online) {
+          off.add(id)
         }
+        return
       }
       const ok = await stat(path)
         .then((s) => s.isDirectory())
         .catch(() => false)
+      if (prevOnline !== undefined && prevOnline !== ok) {
+        statusChanged = true
+      }
       rootOnlineCache.set(id, { path, online: ok, checkedAt: now })
       if (!ok) {
         off.add(id)
       }
     })
   )
+  if (statusChanged) {
+    invalidateRootDependentCaches()
+  }
   return off
 }
