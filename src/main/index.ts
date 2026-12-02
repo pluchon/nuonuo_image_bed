@@ -291,7 +291,7 @@ async function bootstrap(): Promise<void> {
     },
     onSuggested: () => {
       broadcast(IpcEvent.aiSuggested, null)
-      // 方案已批、在陆续补图：新看完的图按方案分进类目录
+      // 任何看图完成后先走 Tier 1 本地即时归类，同时推进整理补图收尾
       onLookResult()
     },
     onR18: (count) => broadcast(IpcEvent.ratingR18, count)

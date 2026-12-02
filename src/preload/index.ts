@@ -199,6 +199,7 @@ const api = {
     dismissEstimate: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.organizeDismissEstimate),
     estimate: (): Promise<ApiResponse<OrganizeEstimateVO>> => ipcRenderer.invoke(IpcChannel.organizeEstimate),
     start: (): Promise<ApiResponse<OrganizeStateVO>> => ipcRenderer.invoke(IpcChannel.organizeStart),
+    planNow: (): Promise<ApiResponse<OrganizeStateVO>> => ipcRenderer.invoke(IpcChannel.organizePlanNow),
     approve: (plan: OrganizeFolderVO[]): Promise<ApiResponse<number>> => ipcRenderer.invoke(IpcChannel.organizeApprove, plan),
     cancel: (): Promise<ApiResponse<OrganizeStateVO>> => ipcRenderer.invoke(IpcChannel.organizeCancel),
     // 订阅一键整理的状态变化

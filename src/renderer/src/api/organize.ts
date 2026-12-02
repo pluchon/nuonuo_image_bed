@@ -23,6 +23,11 @@ export function startOrganize(): Promise<OrganizeStateVO> {
   return unwrap(window.api.organize.start())
 }
 
+// 看图阶段提前直接出方案
+export function planNowOrganize(): Promise<OrganizeStateVO> {
+  return unwrap(window.api.organize.planNow())
+}
+
 // 按批好的方案分图，返回生成了多少条建议
 export function approveOrganize(plan: OrganizeFolderVO[]): Promise<number> {
   return unwrap(window.api.organize.approve(plan))

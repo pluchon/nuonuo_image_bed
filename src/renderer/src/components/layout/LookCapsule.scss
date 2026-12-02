@@ -1,10 +1,11 @@
-// 底栏“诺诺在看图”胶囊和它的卡片（照原型 aiBar）
+// 底栏“诺诺整理”3 合 1 统一胶囊与浮层卡片
 .look {
   position: relative;
   display: flex;
   align-items: center;
 
   &__pill {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 7px;
@@ -22,10 +23,13 @@
     font: inherit;
     font-size: 12px;
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
     cursor: pointer;
     transition:
       background 0.15s,
-      border-color 0.15s;
+      border-color 0.15s,
+      opacity 0.15s;
 
     svg {
       flex: none;
@@ -36,6 +40,31 @@
       background: var(--a-bg);
       border-color: var(--a-line);
     }
+
+    &--ready {
+      border-color: var(--a);
+      color: var(--a-ink);
+      padding-right: 10px;
+    }
+
+    &--waiting {
+      opacity: 0.72;
+    }
+  }
+
+  &__spinner {
+    animation: look-spin 1.8s linear infinite;
+  }
+
+  &__dot {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--c-b-D86F95);
+    box-shadow: 0 0 0 2px var(--c-surface);
   }
 
   &__badge {
@@ -55,49 +84,57 @@
     font-variant-numeric: tabular-nums;
   }
 
-  // 卡片：斜纹磨砂外框 + 跟随透明度的磨砂玻璃内层
+  // 浮层卡片：磨砂层落在 ::before，绝不给父容器加 backdrop-filter 或 isolation
   &__card {
     position: absolute;
     z-index: 30;
     left: 0;
     bottom: 40px;
-    width: 328px;
+    width: 356px;
     max-width: calc(100vw - 28px);
     box-sizing: border-box;
-    padding: 5px;
-    border-radius: 22px;
-    background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c-b-F6CDD8) 52%, transparent) 0 8px, color-mix(in srgb, var(--a-soft) 52%, transparent) 8px 16px);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 18px;
     box-shadow: 0 24px 48px -24px rgba(var(--sh), 0.65);
     color: var(--c-i-3B3047);
+
+    &::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      border-radius: inherit;
+      pointer-events: none;
+      background: var(--look-pop-bg);
+      backdrop-filter: var(--look-pop-blur);
+      -webkit-backdrop-filter: var(--look-pop-blur);
+      border: 1px solid var(--look-edge);
+    }
   }
 
   &__caret {
     position: absolute;
-    left: 66px;
-    bottom: -10px;
-    width: 20px;
-    height: 11px;
-    background: color-mix(in srgb, var(--c-b-F6CDD8) 58%, transparent);
-    clip-path: polygon(0 0, 100% 0, 50% 100%);
-  }
-
-  &__inner {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    border-radius: 17px;
-    background: var(--look-pop-bg);
-    backdrop-filter: var(--look-pop-blur);
-    -webkit-backdrop-filter: var(--look-pop-blur);
-    border: 1px solid var(--a-line2);
+    left: 28px;
+    bottom: -5px;
+    width: 10px;
+    height: 10px;
+    box-sizing: border-box;
+    background: var(--look-pop-caret-bg);
+    border-right: 1px solid var(--look-edge);
+    border-bottom: 1px solid var(--look-edge);
+    clip-path: polygon(100% 0, 100% 100%, 0 100%);
+    transform: rotate(45deg);
+    pointer-events: none;
   }
 
   &__head {
     display: flex;
     align-items: center;
-    gap: 8px;
-    height: 28px;
+    gap: 7px;
+    height: 26px;
 
     svg {
       flex: none;
@@ -111,29 +148,66 @@
     white-space: nowrap;
   }
 
-  &__cancel {
+  &__actions {
     margin-left: auto;
     flex: none;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    height: 28px;
-    padding: 0 12px 0 10px;
-    box-sizing: border-box;
-    border-radius: 999px;
-    border: 1.5px solid var(--c-b-F2C6D4);
-    background: var(--c-surface);
-    color: var(--c-i-C25B85);
+    gap: 8px;
+  }
+
+  &__sep {
+    flex: none;
+    width: 1px;
+    height: 11px;
+    background: var(--look-rule);
+  }
+
+  &__act {
+    flex: none;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--c-i-3B3047);
     font: inherit;
     font-size: 12px;
-    font-weight: 700;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
     cursor: pointer;
+
+    &:hover:not(:disabled) {
+      color: var(--a-ink);
+    }
+
+    &:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    &--waiting {
+      opacity: 0.55;
+    }
+
+    &--accent {
+      color: var(--a-ink);
+      font-weight: 700;
+    }
+
+    &--danger {
+      color: var(--c-i-C25B85);
+      font-weight: 700;
+
+      &:hover:not(:disabled) {
+        color: var(--c-i-A23D62);
+      }
+    }
   }
 
   &__rule {
     display: block;
     height: 0;
-    border-top: 1.5px dashed var(--a-line);
+    border-top: 1px dashed var(--look-rule);
   }
 
   // 列表区高度固定：一次显示四行，多的滚动
@@ -239,5 +313,29 @@
     &:hover {
       background: var(--c-b-FCE7EE);
     }
+  }
+
+  &__more {
+    flex: none;
+    align-self: flex-end;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--a-bg);
+    color: var(--c-i-6E6280);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes look-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .look__spinner {
+    animation: none;
   }
 }

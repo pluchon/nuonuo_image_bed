@@ -11,11 +11,12 @@ import {
 } from '@shared/api'
 import { parseAssistJson } from '@shared/assistJson'
 import { AI_SETTING_KEYS, BAILIAN_CONFIG, ORGANIZE_COST, readCloudCredentials } from '../../config/cloudConfig'
+import { PIPELINE_POLICY } from '../../config/runtimePolicy'
 import { BizError } from '../../common/bizError'
 import { getLogger } from '../../common/logger'
 import { isValidDirName } from '../../common/pathUtil'
 import { bumpLibraryVersion } from '../../common/readCache'
-import { getDatabase } from '../../db/client'
+import { getDatabase, isDatabaseOpen } from '../../db/client'
 import { getWorkflow, upsertWorkflow } from '../../repositories/aiWorkflowRepository'
 import { findActiveSettings, readSetting, writeSettings } from '../../repositories/appSettingRepository'
 import {
@@ -24,19 +25,19 @@ import {
   enqueueNewLookJobs,
   findOpenLookJobs,
   findOrganizeTerms,
-  cancelBacklogJobs,
   enqueueOrganizeLooks,
   LOOK_BACKLOG_PRIORITY,
   insertOrganizeResults,
   type OrganizeTerms
 } from '../../repositories/aiResultRepository'
+import { findVocabulary } from '../../repositories/aiSearchRepository'
 import { countRatingCandidates } from '../../repositories/imageRepository'
 import { categoryPaths } from '../fileOps/folderOpsService'
 import { categoryPathIndex } from '../fileOps/categoryPaths'
 import { recordLocalReuse } from '../../repositories/aiSearchCacheRepository'
 import { isRatingBusy } from '../rating/ratingService'
 import { chatCall } from './bailianClient'
-import { scheduleLook } from './lookService'
+import { cancelAllLooks, scheduleLook } from './lookService'
 import { isReorganizeBusy } from './reorganizeService'
 import { habitLines } from './suggestionService'
 
@@ -184,7 +185,7 @@ export async function resumeOrganize(): Promise<void> {
 // 开始前的估算：要看多少张、大概多少 token 和钱；ratingLeft 是本地分级还剩几张（大于 0 时界面不让开始）
 export async function estimateOrganize(signal?: AbortSignal): Promise<OrganizeEstimateVO> {
   const { toLook, ratingLeft } = await countOrganizeEstimate(signal)
-  const realtime = Math.min(toLook, ORGANIZE_COST.realtimeMax)
+  const realtime = Math.min(toLook, PIPELINE_POLICY.realtimeThreshold)
   const yuan = realtime * ORGANIZE_COST.realtimeYuanPerImage + (toLook - realtime + ratingLeft) * ORGANIZE_COST.batchYuanPerImage
   return { toLook, tokens: (toLook + ratingLeft) * ORGANIZE_COST.tokensPerImage, yuan: Math.round(yuan * 100) / 100, ratingLeft }
 }
@@ -255,7 +256,7 @@ export async function checkLooking(): Promise<void> {
   void makePlan()
 }
 
-// 看图进度变了就推给界面（只推不存，重开时从队列重新算）
+// 看图进度变了就推给界面（只推不存，重开时从队列重新算），同时计算是否满足 Tier 2 提前规划阈值
 async function refreshLooked(): Promise<void> {
   if (!lookFrom) {
     // 老版本开始的整理没记开始时间：用还没看完的里最早排进来的那张
@@ -277,28 +278,55 @@ async function refreshLooked(): Promise<void> {
     )
     workflowVersion = saved.version
   }
-  const looked = await countLookProgress(lookFrom)
-  if (state.phase !== 'LOOKING' || (state.looked?.done === looked.done && state.looked?.total === looked.total)) {
+  const [looked, terms, open] = await Promise.all([countLookProgress(lookFrom), findOrganizeTerms(), findOpenLookJobs()])
+  const readyWithTerms = terms.filter((t) => t.characters.length > 0 || t.works.length > 0 || t.tags.length > 0).length
+  const queueEmpty = !open.some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')
+  const earlyPlanReady = readyWithTerms > 0 && (readyWithTerms >= PIPELINE_POLICY.earlyPlanMinUncategorized || queueEmpty)
+  if (
+    state.phase !== 'LOOKING' ||
+    (state.looked?.done === looked.done &&
+      state.looked?.total === looked.total &&
+      Boolean(state.earlyPlanReady) === earlyPlanReady)
+  ) {
     return
   }
-  state = { ...state, looked }
+  state = { ...state, looked, earlyPlanReady }
   config?.onState(state)
 }
 
-// 取消：回到空闲（已经交出去的看完为止，还没交的补图取消，已经生成的建议留着）
+// Tier 2 渐进提前规划：LOOKING 阶段只要已有至少 1 张带可用词的未归类图片，即可立即进入 PLANNING 出方案
+export async function triggerEarlyPlan(): Promise<OrganizeStateVO> {
+  if (state.phase !== 'LOOKING') {
+    throw new BizError('CONFLICT', '当前不在看图阶段，无法提前出方案')
+  }
+  const terms = await findOrganizeTerms()
+  if (!terms.some((t) => t.characters.length > 0 || t.works.length > 0 || t.tags.length > 0)) {
+    throw new BizError('CONFLICT', '还没有可用于出方案的标签或识别结果，请稍候')
+  }
+  void makePlan()
+  return state
+}
+
+// 统一硬取消：回到空闲；在 LOOKING/FOLLOWING/PLANNING 时联动清空看图队列，PLAN_READY 仅拒绝当前方案
 export async function cancelOrganize(): Promise<OrganizeStateVO> {
   if (state.phase === 'ASSIGNING') {
     throw new BizError('CONFLICT', '正在生成分图建议，请稍候')
   }
-  const following = state.phase === 'FOLLOWING'
+  const prevPhase = state.phase
+  if (assignTimer) {
+    clearTimeout(assignTimer)
+    assignTimer = null
+  }
   await setState({ phase: 'IDLE', plan: null, error: null })
-  if (following) {
-    await cancelBacklogJobs()
+  if (prevPhase === 'LOOKING' || prevPhase === 'FOLLOWING' || prevPhase === 'PLANNING') {
+    await cancelAllLooks()
   }
   return state
 }
 
-// ===== 方案已批后陆续补图 =====
+// ===== Tier 1 本地即时归类 & 方案已批后陆续补图 =====
+
+const LOCAL_ASSIGN_DEBOUNCE_MS = 1_500
 
 // 分级每判完一小批：判完、过了闸门、还没看过的老图按半价排进看图（只走批量）
 export async function onRatingBatch(): Promise<void> {
@@ -315,34 +343,109 @@ export async function onRatingBatch(): Promise<void> {
 
 let assignTimer: ReturnType<typeof setTimeout> | null = null
 
-// 有新的看图结果：攒几秒再按方案分一次（批量结果一次回来很多条）
+// 构建「已确认规则 + 现有类目录同名/别名」的纯本地零成本分图规则
+async function buildLocalRules(all: OrganizeTerms[], existing: string[], includeCurrentPlan: boolean): Promise<OrganizeFolderVO[]> {
+  const index = categoryPathIndex(existing)
+  const persisted = (await readSetting<OrganizeFolderVO[]>(RULES_KEY)) ?? []
+  const baseRules = persisted.length ? persisted : includeCurrentPlan && state.plan ? state.plan : []
+  const confirmed = availableRules(baseRules, index)
+
+  const claimedWords = new Set<string>()
+  for (const folder of confirmed) {
+    for (const w of [...folder.characters, ...folder.works, ...folder.tags]) {
+      claimedWords.add(w.toLowerCase())
+    }
+  }
+
+  const folderLookup = new Map(index)
+  const vocab = await findVocabulary().catch(() => [])
+  for (const term of vocab) {
+    const candidates = [term.name, ...term.aliases]
+    const matchedDir = candidates.map((c) => index.get(c.toLowerCase())).find(Boolean)
+    if (!matchedDir) continue
+    for (const word of candidates) {
+      const key = word.toLowerCase()
+      if (!folderLookup.has(key)) {
+        folderLookup.set(key, matchedDir)
+      }
+    }
+  }
+
+  const folderEntries = new Map<string, OrganizeFolderVO>()
+  const ensureFolder = (dir: string): OrganizeFolderVO => {
+    let entry = folderEntries.get(dir)
+    if (!entry) {
+      entry = { name: dir, isNew: false, characters: [], works: [], tags: [] }
+      folderEntries.set(dir, entry)
+    }
+    return entry
+  }
+
+  for (const item of all) {
+    const collect = (words: string[], field: 'characters' | 'works' | 'tags'): void => {
+      for (const word of words) {
+        const key = word.toLowerCase()
+        if (claimedWords.has(key)) continue
+        const dir = folderLookup.get(key)
+        if (!dir) continue
+        const entry = ensureFolder(dir)
+        if (!entry[field].some((w) => w.toLowerCase() === key)) {
+          entry[field].push(word)
+        }
+      }
+    }
+    collect(item.characters, 'characters')
+    collect(item.works, 'works')
+    collect(item.tags, 'tags')
+  }
+
+  return [...confirmed, ...folderEntries.values()]
+}
+
+// Tier 1 本地零成本分图：使用现有类目录精确/别名匹配 + ai.organize.rules 写入 dir 建议
+export async function assignWithLocalRules(): Promise<number> {
+  if (!isDatabaseOpen() || state.phase === 'ASSIGNING') {
+    return 0
+  }
+  const all = await findOrganizeTerms()
+  if (all.length === 0) {
+    return 0
+  }
+  const existing = await categoryPaths()
+  const rules = await buildLocalRules(all, existing, state.phase === 'FOLLOWING')
+  if (rules.length === 0) {
+    return 0
+  }
+  const matched = assignFolders(all, rules)
+  if (matched.length === 0) {
+    return 0
+  }
+  const n = await insertOrganizeResults(matched, BAILIAN_CONFIG.chatModel)
+  if (n > 0) {
+    bumpLibraryVersion()
+    log.info(`本地即时归类：生成 ${n} 条放进类目录的建议`)
+    config?.onSuggested()
+  }
+  return n
+}
+
+// 有新的看图结果：防抖 1.5s 后常驻执行 Tier 1 本地即时归类，并在 FOLLOWING 时推进收尾
 export function onLookResult(): void {
-  if (state.phase !== 'FOLLOWING' || assignTimer) {
+  if (state.phase === 'ASSIGNING' || assignTimer) {
     return
   }
   assignTimer = setTimeout(() => {
     assignTimer = null
-    void assignWithPlan()
-      .then(maybeFinish)
-      .catch((err: unknown) => log.error('一键整理补图分图失败', err))
-  }, 5_000)
-}
-
-// 按批过的方案把新看完的图分进类目录（只分还没有这类建议、还不在类目录里的）
-async function assignWithPlan(): Promise<number> {
-  if (state.phase !== 'FOLLOWING' || !state.plan) {
-    return 0
-  }
-  const persisted = await readSetting<OrganizeFolderVO[]>(RULES_KEY)
-  const index = categoryPathIndex(await categoryPaths())
-  const plan = availableRules(persisted?.length ? persisted : state.plan, index)
-  const n = await insertOrganizeResults(assignFolders(await findOrganizeTerms(), plan), BAILIAN_CONFIG.chatModel)
-  if (n > 0) {
-    bumpLibraryVersion()
-    log.info(`一键整理补图：又分了 ${n} 张`)
-    config?.onSuggested()
-  }
-  return n
+    void assignWithLocalRules()
+      .then(async (n) => {
+        if (state.phase === 'FOLLOWING') {
+          await maybeFinish()
+        } else if (state.phase === 'LOOKING' && n > 0) {
+          await refreshLooked()
+        }
+      })
+      .catch((err: unknown) => log.error('本地即时归类失败', err))
+  }, LOCAL_ASSIGN_DEBOUNCE_MS)
 }
 
 // 分级全判完、看图队列里也没有排着和进行中的了：最后分一次，收尾
@@ -353,7 +456,7 @@ async function maybeFinish(): Promise<void> {
   if ((await findOpenLookJobs()).some((j) => j.status === 'QUEUED' || j.status === 'RUNNING')) {
     return
   }
-  await assignWithPlan()
+  await assignWithLocalRules()
   await setState({ phase: 'IDLE', plan: null, error: null })
   log.info('一键整理补图做完了')
 }

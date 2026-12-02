@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { LOOK_KEY_HINT, type LookStateVO, type SuggestionRefreshStatusVO } from '@shared/api'
+import { LOOK_KEY_HINT, organizeUsesLookQueue, type LookStateVO, type SuggestionRefreshStatusVO } from '@shared/api'
 import {
   cancelAllLooks,
   fetchLookState,
@@ -9,6 +9,8 @@ import {
   refreshSuggestion,
   retryLook
 } from '@/api/look'
+import { cancelOrganize } from '@/api/organize'
+import { useOrganizeStore } from './organize'
 import { useToastStore } from './toast'
 
 // 错误信息
@@ -18,10 +20,14 @@ function errText(err: unknown): string {
 
 let unsubscribe: (() => void) | null = null
 
-// 底栏“诺诺在看图”：队列状态（主进程推过来）和卡片开关
+// 底栏“诺诺整理”：队列状态（主进程推过来）和卡片开关
 export const useLookStore = defineStore('look', {
   state: () => ({
     count: 0,
+    queuedCount: 0,
+    runningCount: 0,
+    batchCount: 0,
+    failedCount: 0,
     activity: 'idle' as LookStateVO['activity'],
     rows: [] as LookStateVO['rows'],
     canCancel: false,
@@ -51,6 +57,10 @@ export const useLookStore = defineStore('look', {
     },
     apply(state: LookStateVO): void {
       this.count = state.count
+      this.queuedCount = state.queuedCount ?? 0
+      this.runningCount = state.runningCount ?? 0
+      this.batchCount = state.batchCount ?? 0
+      this.failedCount = state.failedCount ?? 0
       this.activity = state.activity
       this.rows = state.rows
       this.canCancel = state.canCancel
@@ -81,9 +91,32 @@ export const useLookStore = defineStore('look', {
       }
     },
     async cancelAll(): Promise<void> {
+      const org = useOrganizeStore()
+      const hadOrganize = org.phase !== 'IDLE' && org.phase !== 'PLAN_READY' && org.phase !== 'ASSIGNING'
       try {
+        if (hadOrganize && !organizeUsesLookQueue(org.phase)) {
+          org.apply(await cancelOrganize())
+        }
         const n = await cancelAllLooks()
-        if (n > 0) {
+        this.count = 0
+        this.queuedCount = 0
+        this.runningCount = 0
+        this.batchCount = 0
+        this.failedCount = 0
+        this.activity = 'idle'
+        this.rows = []
+        this.canCancel = false
+        this.reorganizing = false
+        this.activeImageIds = []
+        if (hadOrganize) {
+          org.phase = 'IDLE'
+          org.plan = null
+          org.error = null
+          org.looked = null
+          org.earlyPlanReady = false
+          if (org.dialog === 'stop') org.dialog = null
+          useToastStore().show(n > 0 ? `已停止整理并取消 ${n} 张看图任务` : '已停止整理并取消看图任务')
+        } else if (n > 0) {
           useToastStore().show(`已取消 ${n} 张图片的看图任务`)
         }
       } catch (err) {

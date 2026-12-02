@@ -17,6 +17,7 @@ import {
   fetchOrganizeState,
   fetchReorganizeEstimate,
   onOrganizeState,
+  planNowOrganize,
   resetOrganizedToSource,
   startOrganize,
   startReorganizeRelook
@@ -42,6 +43,8 @@ export const useOrganizeStore = defineStore('organize', {
     error: null as string | null,
     // 看图阶段看完了几张
     looked: null as OrganizeLookedVO | null,
+    // 是否已积累足够未归类结果可提前出方案
+    earlyPlanReady: false,
     // 弹窗：开始前确认（带估算）、方案（可编辑的草稿）、停止确认
     dialog: null as 'confirm' | 'plan' | 'stop' | null,
     estimate: null as OrganizeEstimateVO | null,
@@ -80,9 +83,11 @@ export const useOrganizeStore = defineStore('organize', {
       this.plan = plan
       this.error = error
       this.looked = s.looked ?? null
+      this.earlyPlanReady = Boolean(s.earlyPlanReady)
       if (phase !== 'IDLE' && this.dialog === 'confirm') this.close()
-      // 方案刚出来：弹出来给你批
+      // 方案刚出来：收起底栏浮层并弹出来给你批
       if (phase === 'PLAN_READY' && !wasReady) {
+        useLookStore().close()
         this.openPlan()
       }
       if (phase !== 'PLAN_READY' && this.dialog === 'plan') {
@@ -184,16 +189,29 @@ export const useOrganizeStore = defineStore('organize', {
         this.busy = false
       }
     },
-    // 停下一键整理（已经排进看图队列的照常看完）
+    // 看图阶段提前直接出方案
+    async planNow(): Promise<void> {
+      if (this.busy || this.phase !== 'LOOKING' || !this.earlyPlanReady) return
+      this.busy = true
+      try {
+        const s = await planNowOrganize()
+        this.apply(s)
+      } catch (err) {
+        useToastStore().show(errText(err), 'error')
+      } finally {
+        this.busy = false
+      }
+    },
+    // 停下一键整理并一并取消看图任务
     async cancel(): Promise<void> {
-      const stoppedLooking = this.phase === 'LOOKING' || this.phase === 'FOLLOWING'
+      const wasActive = this.phase === 'LOOKING' || this.phase === 'PLANNING' || this.phase === 'FOLLOWING'
       this.busy = true
       try {
         const s = await cancelOrganize()
         this.apply(s)
         this.dialog = null
-        if (stoppedLooking) {
-          useToastStore().show('已停止整理，剩余看图任务会继续处理')
+        if (wasActive) {
+          useToastStore().show('已停止整理并取消看图任务')
         }
       } catch (err) {
         useToastStore().show(errText(err), 'error')

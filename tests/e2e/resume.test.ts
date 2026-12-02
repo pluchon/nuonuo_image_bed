@@ -74,10 +74,10 @@ describe('退出再进来，进度接着上次', () => {
     let run = await launchApp(dirs)
     await importFolder(run.app, run.page, src)
     await run.page.waitForSelector('.rating-pill', { timeout: 120_000 })
-    // 分级中：一键整理是灰的，点了只弹提示条，不开确认框
-    await run.page.waitForSelector('.organize--waiting')
-    // 按钮带 aria-disabled，Playwright 默认不点，真实用户点得到
-    await run.page.click('.organize', { force: true })
+    // 分级中：统一胶囊处于等待态，打开卡片点“一键整理”只弹提示条，不开确认框
+    await run.page.waitForSelector('.look__pill--waiting')
+    await run.page.click('.look__pill')
+    await run.page.locator('.look__card').getByRole('button', { name: '一键整理' }).click()
     await run.page.waitForSelector('.app-toast:has-text("本地分级判完才能整理")')
     expect(await run.page.locator('.org-dlg').count()).toBe(0)
     await run.page.waitForFunction(() => Number(document.querySelector('.rating-pill__num')?.textContent?.split('/')[0] ?? 0) >= 22, null, { timeout: 120_000 })

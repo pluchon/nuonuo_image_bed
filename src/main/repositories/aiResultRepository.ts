@@ -528,10 +528,18 @@ export async function requeueLookJob(id: number, priority?: number): Promise<voi
 
 // 在请求创建批次前保存已上传的文件 ID。连接中断时，可用它查询云端是否已经创建批次。
 export async function rememberLookBatch(ids: number[], fileId: string): Promise<boolean> {
+  if (ids.length === 0) return false
   return getDatabase().db.transaction(async (tx) => {
     const queued = await tx.select({ id: aiJob.id }).from(aiJob).where(and(inArray(aiJob.id, ids), eq(aiJob.status, 'QUEUED')))
     if (queued.length !== ids.length) return false
-    await tx.update(aiJob).set({ status: 'RUNNING', payload: { lookBatchFileId: fileId }, startedAt: new Date() }).where(inArray(aiJob.id, ids))
+    await tx
+      .update(aiJob)
+      .set({
+        status: 'RUNNING',
+        payload: sql`jsonb_set(coalesce(${aiJob.payload}, '{}'::jsonb), '{lookBatchFileId}', to_jsonb(${fileId}::text), true)`,
+        startedAt: new Date()
+      })
+      .where(inArray(aiJob.id, ids))
     return true
   })
 }
@@ -543,22 +551,98 @@ export async function preferBatchForLookJobs(ids: number[]): Promise<void> {
 }
 
 export async function attachLookBatch(ids: number[], remoteId: string): Promise<void> {
-  await getDatabase().db.update(aiJob).set({ remoteId, payload: null }).where(inArray(aiJob.id, ids))
+  if (ids.length === 0) return
+  await getDatabase().db
+    .update(aiJob)
+    .set({
+      remoteId,
+      payload: sql`CASE WHEN ${aiJob.payload} IS NULL OR (${aiJob.payload} - 'lookBatchFileId') = '{}'::jsonb THEN NULL ELSE (${aiJob.payload} - 'lookBatchFileId') END`
+    })
+    .where(inArray(aiJob.id, ids))
 }
 
 export async function failLookBatch(ids: number[], error: string): Promise<void> {
-  await getDatabase().db.update(aiJob).set({ status: 'FAILED', error, remoteId: null, payload: null, finishedAt: new Date() }).where(inArray(aiJob.id, ids))
+  if (ids.length === 0) return
+  await getDatabase().db
+    .update(aiJob)
+    .set({
+      status: 'FAILED',
+      error,
+      remoteId: null,
+      payload: sql`CASE WHEN ${aiJob.payload} IS NULL OR ((${aiJob.payload} - 'lookBatchFileId') - 'resumeOnCancel') = '{}'::jsonb THEN NULL ELSE ((${aiJob.payload} - 'lookBatchFileId') - 'resumeOnCancel') END`,
+      finishedAt: new Date()
+    })
+    .where(inArray(aiJob.id, ids))
 }
 
 export async function pauseLookBatch(remoteId: string): Promise<void> {
-  await getDatabase().db.update(aiJob).set({ payload: { resumeOnCancel: true } }).where(and(eq(aiJob.kind, 'LOOK'), eq(aiJob.remoteId, remoteId), eq(aiJob.status, 'RUNNING')))
+  await getDatabase().db
+    .update(aiJob)
+    .set({
+      payload: sql`jsonb_set(coalesce(${aiJob.payload}, '{}'::jsonb), '{resumeOnCancel}', 'true'::jsonb, true)`
+    })
+    .where(and(eq(aiJob.kind, 'LOOK'), eq(aiJob.remoteId, remoteId), eq(aiJob.status, 'RUNNING')))
 }
 
 export async function requeuePausedLookBatch(ids: number[]): Promise<void> {
+  if (ids.length === 0) return
   await getDatabase().db.update(aiJob).set({
-    status: 'QUEUED', error: null, remoteId: null, payload: null, startedAt: null, finishedAt: null,
+    status: 'QUEUED',
+    error: null,
+    remoteId: null,
+    payload: sql`CASE WHEN ${aiJob.payload} IS NULL OR (${aiJob.payload} - 'resumeOnCancel') = '{}'::jsonb THEN NULL ELSE (${aiJob.payload} - 'resumeOnCancel') END`,
+    startedAt: null,
+    finishedAt: null,
     priority: sql`CASE WHEN ${aiJob.priority} = 0 THEN ${LOOK_BATCH_PRIORITY} ELSE ${aiJob.priority} END`
   }).where(inArray(aiJob.id, ids))
+}
+
+// 统计当前云端在途（或已上传文件待确认）的独立批次数，用于滚动微批窗口限流
+export async function countInflightLookBatches(): Promise<number> {
+  const { pg } = getDatabase()
+  const res = await pg.query<{ n: number }>(
+    `SELECT count(DISTINCT CASE
+         WHEN remote_id IS NOT NULL AND remote_id <> '' THEN 'r:' || remote_id
+         WHEN payload->>'lookBatchFileId' IS NOT NULL AND payload->>'lookBatchFileId' <> '' THEN 'f:' || (payload->>'lookBatchFileId')
+         ELSE NULL
+       END)::int AS n
+     FROM ai_job
+     WHERE kind = 'LOOK' AND delete_state = 0 AND status = 'RUNNING'`
+  )
+  return Number(res.rows[0]?.n ?? 0)
+}
+
+// 取消全部待看/进行中/失败的看图任务，抹除重启恢复标记并返回在途云端批次标识供异步撤销
+export async function cancelAllOpenLookJobs(): Promise<{ cancelled: number; remoteIds: string[]; pendingFileIds: string[] }> {
+  const { db } = getDatabase()
+  return db.transaction(async (tx) => {
+    const running = await tx
+      .select({ remoteId: aiJob.remoteId, payload: aiJob.payload })
+      .from(aiJob)
+      .where(and(eq(aiJob.kind, 'LOOK'), eq(aiJob.deleteState, 0), eq(aiJob.status, 'RUNNING')))
+    const remoteSet = new Set<string>()
+    const pendingFileSet = new Set<string>()
+    for (const row of running) {
+      if (row.remoteId) {
+        remoteSet.add(row.remoteId)
+      } else {
+        const fileId = (row.payload as { lookBatchFileId?: unknown } | null)?.lookBatchFileId
+        if (typeof fileId === 'string' && fileId) {
+          pendingFileSet.add(fileId)
+        }
+      }
+    }
+    const updated = await tx
+      .update(aiJob)
+      .set({ status: 'CANCELLED', finishedAt: new Date(), remoteId: null, payload: null })
+      .where(and(eq(aiJob.kind, 'LOOK'), eq(aiJob.deleteState, 0), inArray(aiJob.status, ['QUEUED', 'RUNNING', 'FAILED'])))
+      .returning({ id: aiJob.id })
+    return {
+      cancelled: updated.length,
+      remoteIds: [...remoteSet],
+      pendingFileIds: [...pendingFileSet]
+    }
+  })
 }
 
 // 取消排队中和失败的（已经发出去的那几张做完为止）
