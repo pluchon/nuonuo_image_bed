@@ -18,12 +18,27 @@
         <div v-if="open === 'tag'" class="filter-bar__pop filter-bar__pop--list">
           <span class="filter-bar__arrow" aria-hidden="true" />
           <div class="filter-bar__pop-head"><span>选标签</span><span :class="{ 'filter-bar__full': gallery.tagIds.length >= max }">{{ gallery.tagIds.length }} / {{ max }}</span></div>
+          <label class="filter-bar__tag-search">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+            <span class="filter-bar__sr">筛选标签</span>
+            <input
+              ref="tagSearchInput"
+              class="filter-bar__tag-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              :value="tagQuery"
+              @input="onTagQueryInput"
+              @keydown.esc.stop="onTagSearchEsc"
+            />
+            <button v-if="tagQuery" class="filter-bar__tag-clear" type="button" aria-label="清空标签搜索" @mousedown.prevent @click="clearTagQuery">✕</button>
+          </label>
           <div class="filter-bar__scroll">
-            <button v-for="t in tagOptions" :key="t.id" class="filter-bar__check" :class="{ 'filter-bar__check--on': gallery.tagIds.includes(t.id) }" type="button" :aria-pressed="gallery.tagIds.includes(t.id)" :disabled="gallery.tagIds.length >= max && !gallery.tagIds.includes(t.id)" @click="toggleTag(t.id)">
+            <button v-for="t in filteredTagOptions" :key="t.id" class="filter-bar__check" :class="{ 'filter-bar__check--on': gallery.tagIds.includes(t.id) }" type="button" :aria-pressed="gallery.tagIds.includes(t.id)" :disabled="gallery.tagIds.length >= max && !gallery.tagIds.includes(t.id)" @click="toggleTag(t.id)">
               <span class="filter-bar__box" :class="{ 'filter-bar__box--full': gallery.tagIds.length >= max }" aria-hidden="true">{{ gallery.tagIds.includes(t.id) ? '✓' : '' }}</span>
               <span class="filter-bar__check-label">{{ t.name }}</span><span class="filter-bar__check-note" :style="{ color: colorOf(t.categoryId).ink }">{{ categoryName(t.categoryId) }}</span>
             </button>
-            <span v-if="tagOptions.length === 0" class="filter-bar__empty">还没有标签</span>
+            <span v-if="filteredTagOptions.length === 0" class="filter-bar__empty">{{ tagOptions.length === 0 ? '还没有标签' : '没有匹配的标签' }}</span>
           </div>
         </div>
       </Transition>

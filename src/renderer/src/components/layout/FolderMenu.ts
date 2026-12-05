@@ -45,7 +45,11 @@ export default defineComponent({
         list.push(item('重新扫描', ICON_SCAN, () => void folders.rescan(ref.id)))
       }
       list.push(item('打开所属源目录', ICON_FOLDER, () => void folders.reveal(ref)))
-      return { list, danger: m.top ? [item('从图库移除', ICON_REMOVE, () => folders.askDanger(ref, m.label), true)] : [] }
+      const danger = [item('清理已归档源图…', ICON_TRASH, () => void folders.askCleanupArchived(ref, m.label), true)]
+      if (m.top) {
+        danger.push(item('从图库移除', ICON_REMOVE, () => folders.askDanger(ref, m.label), true))
+      }
+      return { list, danger }
     })
 
     const onKey = (e: KeyboardEvent): void => {

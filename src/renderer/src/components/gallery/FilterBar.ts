@@ -16,6 +16,7 @@ import { useLibraryStore } from '@/stores/library'
 import { useTagsStore } from '@/stores/tags'
 import { useViewStore } from '@/stores/view'
 import { ICON } from '@/theme/icons'
+import { filterTagsByQuery } from '@/utils/tagSearch'
 
 // 排序选项（照原型 sortDefs）
 const SORT_OPTIONS: Array<{ key: SortKey; label: string }> = [
@@ -114,6 +115,8 @@ export default defineComponent({
     const tagsStore = useTagsStore()
     const draft = ref(gallery.q)
     const searchInput = ref<HTMLInputElement | null>(null)
+    const tagQuery = ref('')
+    const tagSearchInput = ref<HTMLInputElement | null>(null)
     const open = ref<'tag' | 'dir' | 'more' | 'sort' | null>(null)
     const untaggedDirs = ref<DirCountVO[]>([])
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -130,6 +133,9 @@ export default defineComponent({
       open.value = null
     })
     watch(open, async (key) => {
+      if (key !== 'tag') {
+        tagQuery.value = ''
+      }
       if (!key) return
       await nextTick()
       if (open.value !== key) return
@@ -151,6 +157,9 @@ export default defineComponent({
         const arrowShift = Math.max(-maxArrow, Math.min(maxArrow, -shift))
         pop.style.setProperty('--pop-shift', `${shift}px`)
         pop.style.setProperty('--arrow-shift', `${arrowShift}px`)
+      }
+      if (key === 'tag') {
+        tagSearchInput.value?.focus()
       }
     })
 
@@ -188,6 +197,22 @@ export default defineComponent({
 
     // 标签下拉：用在图上的标签，按图片数从多到少
     const tagOptions = computed(() => tagsStore.tags.filter((t) => t.count > 0).sort((a, b) => b.count - a.count))
+    const filteredTagOptions = computed(() => filterTagsByQuery(tagOptions.value, tagQuery.value))
+    const onTagQueryInput = (event: Event): void => {
+      tagQuery.value = (event.target as HTMLInputElement).value
+    }
+    const clearTagQuery = (): void => {
+      tagQuery.value = ''
+      tagSearchInput.value?.focus()
+    }
+    const onTagSearchEsc = (event: KeyboardEvent): void => {
+      if (event.isComposing || event.keyCode === 229) return
+      if (tagQuery.value) {
+        tagQuery.value = ''
+        return
+      }
+      closeMenu(event)
+    }
     const colorOf = (id: number) => tagsStore.colorOf(id)
     const categoryName = (id: number): string => tagsStore.categoryById(id)?.name ?? ''
 
@@ -395,7 +420,13 @@ export default defineComponent({
       showDirs,
       showMore,
       showHereOnly,
+      tagQuery,
+      tagSearchInput,
       tagOptions,
+      filteredTagOptions,
+      onTagQueryInput,
+      clearTagQuery,
+      onTagSearchEsc,
       dirOptions,
       moreCount,
       chips,

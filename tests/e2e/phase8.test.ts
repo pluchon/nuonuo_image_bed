@@ -24,67 +24,72 @@ function row(page: Page, label: string) {
   return page.locator('.transfer-dlg__row').filter({ has: page.locator(`.transfer-dlg__label:text-is("${label}")`) })
 }
 
-// 展开对话框里某个目录（已经展开的不动：打开时会自动展开到当前位置）
-async function expand(page: Page, label: string): Promise<void> {
-  const content = page.locator('.el-tree-node__content').filter({ has: page.locator(`.transfer-dlg__label:text-is("${label}")`) }).first()
-  const icon = content.locator('.el-tree-node__expand-icon')
-  if (!((await icon.getAttribute('class')) ?? '').includes('expanded')) {
-    await icon.click()
-  }
+function nav(page: Page, label: string) {
+  return page.locator(`.side-nav__label:text-is("${label}")`)
 }
 
-describe('第八阶段：移动和复制', () => {
-  it('移动到子文件夹并撤销、复制到多个目录、已有副本、多选移动到类目录', async () => {
+describe('第八阶段：快捷键复制剪切粘贴与归入类目录', () => {
+  it('Ctrl+X/V 剪切移动并撤销、Ctrl+C/V 跨目录及同目录生成副本、归入与更换类目录', async () => {
     const dirs = freshCase('phase8-transfer')
     const source = join(dirs.root, 'pics')
     mkdirSync(join(source, 'sub'), { recursive: true })
     mkdirSync(join(dirs.library, '猫猫'), { recursive: true })
+    mkdirSync(join(dirs.library, '狗狗'), { recursive: true })
     for (let i = 0; i < 4; i++) {
       await makeImage(join(source, `pic-${i}.jpg`), i)
     }
 
     const { app, page } = await launchApp(dirs)
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('file:copyImage')
+      ipcMain.handle('file:copyImage', () => ({ ok: true, data: null }))
+    })
     await importFolder(app, page, source)
     await page.waitForSelector('.app-toast:has-text("扫描完成")', { timeout: 90_000 })
     await page.waitForFunction(() => document.querySelectorAll('.tile').length === 4)
 
-    // 移动到…：当前位置不能选；展开 pics 选 sub
+    // 详情面板底部只有「复制图片」与「归入类目录…」，没有「···」更多按钮
     await page.click('.tile:has-text("pic-0.jpg")')
-    await page.click('.detail-panel__act--main')
-    await page.waitForSelector('.transfer-dlg')
-    await expect(page.locator('.transfer-dlg__title').textContent()).resolves.toBe('移动到…')
-    await expect(row(page, 'pics').locator('.transfer-dlg__note').textContent()).resolves.toBe('当前位置')
-    await expect(row(page, '猫猫').locator('.transfer-dlg__note').textContent()).resolves.toBe('0 张')
-    await expect(page.locator('.transfer-dlg__confirm').textContent()).resolves.toContain('先选一个目录')
-    await expand(page, 'pics')
-    await row(page, 'sub').click()
-    await expect(page.locator('.transfer-dlg__confirm').textContent()).resolves.toContain('移动到「sub」')
-    await shot(page, 'move-dialog-light')
-    await page.click('.transfer-dlg__confirm')
+    await expect(page.locator('.detail-panel__act').count()).resolves.toBe(2)
+    await expect(page.locator('.detail-panel__more').count()).resolves.toBe(0)
+
+    // Ctrl+X 剪切 → 卡片呈虚化态 → 切到子目录 sub 按 Ctrl+V 粘贴移动 → 撤销挪回
+    await page.keyboard.press('Control+x')
+    await page.waitForSelector('.app-toast:has-text("已剪切图片")')
+    await page.waitForSelector('.tile--cut:has-text("pic-0.jpg")')
+    await page.locator('.side-nav__row').filter({ has: nav(page, 'pics') }).locator('.side-nav__caret').click()
+    await nav(page, 'sub').click()
+    await page.waitForSelector('.gallery__empty')
+    await page.keyboard.press('Control+v')
     await page.waitForSelector('.app-toast:has-text("已移动 1 张到「sub」")')
     expect(existsSync(join(source, 'sub', 'pic-0.jpg'))).toBe(true)
     expect(existsSync(join(source, 'pic-0.jpg'))).toBe(false)
-    // 撤销：挪回原处
     await page.click('.app-toast__btn--undo')
     await page.waitForFunction(() => !document.querySelector('.app-toast__btn--undo'))
     await expect.poll(() => existsSync(join(source, 'pic-0.jpg'))).toBe(true)
     expect(existsSync(join(source, 'sub', 'pic-0.jpg'))).toBe(false)
 
-    // 复制到…：多选两个目录（勾选框是方的）
+    // Ctrl+C 复制 → 切到类目录「猫猫」连续 Ctrl+V 粘贴 3 次，生成 pic-1.jpg / pic-1-副本.jpg / pic-1-副本2.jpg
+    await nav(page, 'pics').click()
+    await page.waitForFunction(() => document.querySelectorAll('.tile').length === 4)
     await page.click('.tile:has-text("pic-1.jpg")')
-    await page.click('.detail-panel__act:not(.detail-panel__act--main)')
-    await page.waitForSelector('.transfer-dlg')
-    await expect(page.locator('.transfer-dlg__title').textContent()).resolves.toBe('复制到…')
-    await row(page, '猫猫').click()
-    await expand(page, 'pics')
-    await row(page, 'sub').click()
-    await expect(page.locator('.transfer-dlg__confirm').textContent()).resolves.toContain('复制到 2 个目录')
-    await shot(page, 'copy-dialog-light')
-    await page.click('.transfer-dlg__confirm')
-    await page.waitForSelector('.app-toast:has-text("已生成 2 份副本")')
-    expect(existsSync(join(dirs.library, '猫猫', 'pic-1.jpg'))).toBe(true)
-    expect(existsSync(join(source, 'sub', 'pic-1.jpg'))).toBe(true)
-    expect(existsSync(join(source, 'pic-1.jpg'))).toBe(true)
+    await page.keyboard.press('Control+c')
+    await page.waitForSelector('.app-toast:has-text("已复制图片")')
+    await nav(page, '猫猫').click()
+    await page.waitForSelector('.gallery__empty')
+    await page.keyboard.press('Control+v')
+    await page.waitForSelector('.app-toast:has-text("已复制 1 张到「猫猫」")')
+    await page.keyboard.press('Control+v')
+    await expect.poll(() => existsSync(join(dirs.library, '猫猫', 'pic-1-副本.jpg'))).toBe(true)
+    await page.keyboard.press('Control+v')
+    await expect.poll(() => readdirSync(join(dirs.library, '猫猫')).sort()).toEqual([
+      'pic-1-副本.jpg',
+      'pic-1-副本2.jpg',
+      'pic-1.jpg'
+    ])
+    // 撤销最后一次同目录副本粘贴
+    await page.click('.app-toast__btn--undo')
+    await expect.poll(() => readdirSync(join(dirs.library, '猫猫')).sort()).toEqual(['pic-1-副本.jpg', 'pic-1.jpg'])
     // 侧栏类目录计数跟着变
     await page.waitForFunction(() =>
       [...document.querySelectorAll('.side-nav__item')].some(
@@ -92,44 +97,56 @@ describe('第八阶段：移动和复制', () => {
       )
     )
 
-    // 再打开复制：已有副本的目录不能选，自动展开到副本所在位置
-    await page.click('.detail-panel__act:not(.detail-panel__act--main)')
-    await page.waitForSelector('.transfer-dlg__row:has-text("sub")')
-    await expect(row(page, '猫猫').locator('.transfer-dlg__note').textContent()).resolves.toBe('已有副本')
-    await expect(row(page, 'sub').locator('.transfer-dlg__note').textContent()).resolves.toBe('已有副本')
-    await expect(row(page, 'pics').locator('.transfer-dlg__note').textContent()).resolves.toBe('当前位置')
-    await page.keyboard.press('Escape')
-    await page.waitForSelector('.transfer-dlg', { state: 'detached' })
-
-    // 同一批里有一张已经在目标目录，只统计实际新增的副本。
-    await page.click('.tile:has-text("pic-1.jpg")')
-    await page.click('.tile:has-text("pic-3.jpg")', { modifiers: ['Control'] })
-    await page.click('.batch-panel__act:not(.batch-panel__act--main)')
-    await row(page, '猫猫').click()
-    await page.click('.transfer-dlg__confirm')
-    await page.getByText('已复制 1 张到「猫猫」，跳过 1 项', { exact: true }).waitFor()
-    await page.click('.app-toast__btn--undo')
-    await expect.poll(() => readdirSync(join(dirs.library, '猫猫'))).toEqual(['pic-1.jpg'])
-
-    // 多选两张移动到类目录“猫猫”
+    // 多选两张从 BatchPanel 点击「归入类目录…」归档到“猫猫”（含跳过已有或新增）
+    await nav(page, 'pics').click()
+    await page.waitForFunction(() => document.querySelectorAll('.tile').length === 4)
     await page.click('.tile:has-text("pic-2.jpg")')
     await page.click('.tile:has-text("pic-3.jpg")', { modifiers: ['Control'] })
+    await expect(page.locator('.batch-panel__act').count()).resolves.toBe(1)
     await page.click('.batch-panel__act--main')
+    await page.waitForSelector('.transfer-dlg')
+    await expect(page.locator('.transfer-dlg__title').textContent()).resolves.toBe('归入类目录…')
+    await expect(page.locator('.transfer-dlg__group').count()).resolves.toBe(1)
     await row(page, '猫猫').click()
+    await shot(page, 'archive-dialog-light')
     await page.click('.transfer-dlg__confirm')
-    await page.waitForSelector('.app-toast:has-text("已移动 2 张到「猫猫」")')
-    expect(readdirSync(join(dirs.library, '猫猫')).sort()).toEqual(['pic-1.jpg', 'pic-2.jpg', 'pic-3.jpg'])
+    await page.waitForSelector('.app-toast:has-text("已归档 2 张到「猫猫」")')
+    expect(existsSync(join(dirs.library, '猫猫', 'pic-2.jpg'))).toBe(true)
+    expect(existsSync(join(dirs.library, '猫猫', 'pic-3.jpg'))).toBe(true)
 
-    // 深色下的对话框
+    // 深色下：归入类目录… 与 更换类目录…，以及书签态变化（未归档 → 已归档）
     await setAppearance(page, 'dark')
-    await page.click('.side-nav__label:text-is("pics")')
+    await nav(page, 'pics').click()
     await page.click('.tile:has-text("pic-0.jpg")')
+    await expect(page.locator('.detail-panel__bookmark').textContent()).resolves.toContain('未归档')
+    await expect(page.locator('.detail-panel__bookmark--archived').count()).resolves.toBe(0)
+    await expect(page.locator('.detail-panel__act--main').textContent()).resolves.toBe('归入类目录…')
     await page.click('.detail-panel__act--main')
     await page.waitForSelector('.transfer-dlg')
-    // 刚点完就打开：也要按这张图的位置自动展开（sub 里有 pic-1 的副本，pics 有子文件夹）
-    await page.waitForSelector('.transfer-dlg__row:has-text("sub")')
-    await shot(page, 'move-dialog-dark')
-    await page.keyboard.press('Escape')
+    await expect(page.locator('.transfer-dlg__title').textContent()).resolves.toBe('归入类目录…')
+    await row(page, '猫猫').click()
+    await expect(page.locator('.transfer-dlg__confirm').textContent()).resolves.toContain('归入「猫猫」')
+    await shot(page, 'archive-dialog-dark')
+    await page.click('.transfer-dlg__confirm')
+    await page.waitForSelector('.app-toast:has-text("已归档 1 张到「猫猫」")')
+    expect(existsSync(join(dirs.library, '猫猫', 'pic-0.jpg'))).toBe(true)
+    expect(existsSync(join(source, 'pic-0.jpg'))).toBe(true)
+
+    await page.waitForSelector('.detail-panel__bookmark--archived')
+    await expect(page.locator('.detail-panel__bookmark').textContent()).resolves.toContain('已归档')
+    await expect(page.locator('.detail-panel__act--main').textContent()).resolves.toBe('更换类目录…')
+    await page.click('.detail-panel__act--main')
+    await page.waitForSelector('.transfer-dlg')
+    await expect(page.locator('.transfer-dlg__title').textContent()).resolves.toBe('更换类目录…')
+    await expect(row(page, '猫猫').locator('.transfer-dlg__note').textContent()).resolves.toBe('当前位置')
+    await row(page, '狗狗').click()
+    await expect(page.locator('.transfer-dlg__confirm').textContent()).resolves.toContain('换到「狗狗」')
+    await page.click('.transfer-dlg__confirm')
+    await page.waitForSelector('.app-toast:has-text("已换到「狗狗」")')
+    expect(existsSync(join(dirs.library, '狗狗', 'pic-0.jpg'))).toBe(true)
+    expect(existsSync(join(dirs.library, '猫猫', 'pic-0.jpg'))).toBe(false)
+    expect(existsSync(join(source, 'pic-0.jpg'))).toBe(true)
+
     await app.close()
   })
 })

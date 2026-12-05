@@ -11,16 +11,16 @@
           </div>
 
           <span v-if="!transfer.roots" class="transfer-dlg__empty" role="status">正在读取目录…</span>
-          <div v-for="g in groups" :key="g.key" class="transfer-dlg__group">
-            <div class="transfer-dlg__group-title"><span class="transfer-dlg__dot" :style="{ background: g.dot }" aria-hidden="true" />{{ g.title }}</div>
+          <div class="transfer-dlg__group">
+            <div class="transfer-dlg__group-title"><span class="transfer-dlg__dot transfer-dlg__dot--cat" aria-hidden="true" />类目录</div>
             <div class="transfer-dlg__list">
-              <span v-if="g.roots.length === 0" class="transfer-dlg__empty">{{ g.key === 'source' ? '还没有源目录' : '还没有类目录' }}</span>
+              <span v-if="categories.length === 0" class="transfer-dlg__empty">还没有类目录</span>
               <el-tree
                 v-else
                 class="transfer-dlg__tree"
                 node-key="path"
                 lazy
-                :load="loaderOf(g)"
+                :load="loadNodes"
                 :props="treeProps"
                 :indent="18"
                 :icon="ChevronIcon"
@@ -40,7 +40,7 @@
                     :aria-disabled="lockedOf(data) ? 'true' : undefined"
                   >
                     <span class="transfer-dlg__mark" :class="{ 'transfer-dlg__mark--box': isCopy }" aria-hidden="true">{{ transfer.picked.includes(data.path) ? '✓' : '' }}</span>
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" :stroke="g.dot" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--c-b-C25B85)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
                     <span class="transfer-dlg__label">{{ data.label }}</span>
                     <span class="transfer-dlg__note">{{ noteOf(data) }}</span>
                   </span>
@@ -49,30 +49,18 @@
             </div>
           </div>
 
-          <!-- 其他位置：Windows 自己的选文件夹对话框，可以放到图库外（复制等于导出一份，移动等于移出图库） -->
-          <div class="transfer-dlg__group">
-            <div class="transfer-dlg__group-title"><span class="transfer-dlg__dot transfer-dlg__dot--other" aria-hidden="true" />其他位置</div>
-            <div class="transfer-dlg__others">
-              <button
-                v-for="p in transfer.others"
-                :key="p"
-                class="transfer-dlg__row transfer-dlg__row--other"
-                :class="{ 'transfer-dlg__row--on': transfer.picked.includes(p) }"
-                type="button"
-                :role="isCopy ? 'checkbox' : 'radio'"
-                :aria-checked="transfer.picked.includes(p) ? 'true' : 'false'"
-                @click="transfer.toggle(p)"
-              >
-                <span class="transfer-dlg__mark" :class="{ 'transfer-dlg__mark--box': isCopy }" aria-hidden="true">{{ transfer.picked.includes(p) ? '✓' : '' }}</span>
-                <span class="transfer-dlg__label transfer-dlg__label--path">{{ p }}</span>
-                <span class="transfer-dlg__note">{{ transfer.inLibrary(p) ? '' : '图库外' }}</span>
-              </button>
-              <button class="transfer-dlg__pick" type="button" :disabled="!transfer.roots || transfer.busy" @click="transfer.pickOther()">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /><path d="M12 11v5M9.5 13.5h5" /></svg>
-                选择文件夹…
-              </button>
-            </div>
-          </div>
+          <button
+            v-if="transfer.showCleanupOption"
+            class="transfer-dlg__cleanup"
+            :class="{ 'transfer-dlg__cleanup--on': transfer.cleanupSource }"
+            type="button"
+            role="checkbox"
+            :aria-checked="transfer.cleanupSource ? 'true' : 'false'"
+            @click="transfer.setCleanupSource(!transfer.cleanupSource)"
+          >
+            <span class="transfer-dlg__mark transfer-dlg__mark--box" aria-hidden="true">{{ transfer.cleanupSource ? '✓' : '' }}</span>
+            <span class="transfer-dlg__cleanup-label">归档后清理源图（进回收站）</span>
+          </button>
 
           <button
             class="transfer-dlg__confirm"

@@ -12,6 +12,8 @@ export interface GalleryRow {
   imageId: number
   fileId: number
   rootId: number
+  rootKind: 'SOURCE' | 'CATEGORY'
+  rootName: string
   rootPath: string
   relPath: string
   fileStatus: 'NORMAL' | 'MISSING' | 'DELETED'
@@ -166,6 +168,8 @@ const ROW_COLUMNS = {
   imageId: image.id,
   fileId: imageFile.id,
   rootId: imageFile.rootId,
+  rootKind: libraryRoot.kind,
+  rootName: libraryRoot.name,
   rootPath: libraryRoot.path,
   relPath: imageFile.relPath,
   fileStatus: imageFile.status,

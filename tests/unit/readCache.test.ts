@@ -78,7 +78,17 @@ function makeDetail(id: number): ImageDetailVO {
     exif: null,
     displayName: null,
     tags: [{ id: 1, name: '猫', categoryId: 1 }],
-    locations: [{ fileId: id, path: `D:\\pics\\img-${id}.jpg`, missing: false, offline: false }]
+    locations: [
+      {
+        fileId: id,
+        rootKind: 'SOURCE',
+        rootName: 'pics',
+        relPath: `img-${id}.jpg`,
+        path: `D:\\pics\\img-${id}.jpg`,
+        missing: false,
+        offline: false
+      }
+    ]
   }
 }
 

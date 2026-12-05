@@ -1,9 +1,11 @@
 import { computed, defineComponent, ref } from 'vue'
+import { cleanupArchivedSources, undoDelete } from '@/api/files'
 import { thumbUrl } from '@/api/gallery'
 import { useGalleryStore } from '@/stores/gallery'
 import { useAssistantStore } from '@/stores/assistant'
 import { useSettingsStore } from '@/stores/settings'
 import { useTagsStore } from '@/stores/tags'
+import { useToastStore } from '@/stores/toast'
 import { useTransferStore } from '@/stores/transfer'
 import { useSuggestStore } from '@/stores/suggest'
 import { useViewStore } from '@/stores/view'
@@ -70,6 +72,7 @@ export default defineComponent({
 
     const transfer = useTransferStore()
     const assistant = useAssistantStore()
+    const toast = useToastStore()
     const askNono = (): void => {
       const byId = new Map(gallery.items.map((item) => [item.imageId, item]))
       const groupId = 'gallery:' + crypto.randomUUID()
@@ -79,6 +82,46 @@ export default defineComponent({
       }))
       viewStore.showAssistant()
     }
-    return { gallery, suggest, aiView, transfer, thumbs, more, blurR18, draft, busy, colorOf, thumbUrl, onInput, onEnter, onRemove, onR18, askNono }
+    const onCleanupArchived = (): void => {
+      if (busy.value || gallery.selected.length === 0) {
+        return
+      }
+      void run(async () => {
+        try {
+          const res = await cleanupArchivedSources({ kind: 'images', imageIds: [...gallery.selected] })
+          if (res.files === 0) {
+            if (res.protectedUnverified > 0) {
+              toast.show('类目录文件校验未通过，已保留源图', 'error')
+            } else {
+              toast.show('选中的图片没有可清理的已归档源图')
+            }
+            return
+          }
+          await gallery.afterEdit()
+          const batchId = res.batchId
+          const msg =
+            res.protectedUnverified > 0
+              ? `已清理 ${res.files} 份源目录副本，已保留 ${res.protectedUnverified} 份未校验副本`
+              : `已清理 ${res.files} 份源目录副本`
+          toast.show(
+            msg,
+            'ok',
+            batchId === null
+              ? undefined
+              : async () => {
+                  try {
+                    await undoDelete(batchId)
+                    await gallery.afterEdit()
+                  } catch (err) {
+                    toast.show(err instanceof Error ? err.message : String(err), 'error')
+                  }
+                }
+          )
+        } catch (err) {
+          toast.show(err instanceof Error ? err.message : String(err), 'error')
+        }
+      })
+    }
+    return { gallery, suggest, aiView, transfer, thumbs, more, blurR18, draft, busy, colorOf, thumbUrl, onInput, onEnter, onRemove, onR18, askNono, onCleanupArchived }
   }
 })

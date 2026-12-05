@@ -1,7 +1,8 @@
 import { computed, defineComponent, ref, watch } from 'vue'
-import { NAME_MAX, type ExifInfoVO, type ImageDetailVO, type ImageLocationVO } from '@shared/api'
+import { NAME_MAX, type ImageDetailVO, type ImageLocationVO } from '@shared/api'
+import { cleanupArchivedSources, copyImageToClipboard, undoDelete } from '@/api/files'
 import { openFileWithDefault, showFileInFolder, thumbUrl } from '@/api/gallery'
-import { relookSingleImage, resetSingleToSource } from '@/api/organize'
+import { relookSingleImage } from '@/api/organize'
 import { useGalleryStore } from '@/stores/gallery'
 import { useAssistantStore } from '@/stores/assistant'
 import { useLookStore } from '@/stores/look'
@@ -9,65 +10,15 @@ import { useToastStore } from '@/stores/toast'
 import { useTransferStore } from '@/stores/transfer'
 import { useViewerStore } from '@/stores/viewer'
 import { useViewStore } from '@/stores/view'
+import { formatBytes } from '@/utils/format'
 import { rectOfElement } from '@/utils/viewerMotion'
+import { buildExif, buildNotice, formatTaken, type ExifVM, type NoticeVM } from './detailFormat'
 import BatchPanel from './BatchPanel.vue'
 import TagEditor from './TagEditor.vue'
 import AiSuggestCard from './AiSuggestCard.vue'
 import AssistBox from './AssistBox.vue'
 
-// 详情面板顶部的状态提示
-export interface NoticeVM {
-  kind: 'missing' | 'broken' | 'offline'
-  title: string
-}
-
-// 拍摄信息一块的显示内容
-export interface ExifVM {
-  taken: string
-  camera: string
-  lens: string
-  params: Array<{ k: string; v: string }>
-}
-
-// 文件大小：B / KB / MB / GB
-export function formatBytes(n: number): string {
-  if (n < 1024) {
-    return `${n} B`
-  }
-  const units = ['KB', 'MB', 'GB']
-  let v = n / 1024
-  let u = 0
-  while (v >= 1024 && u < units.length - 1) {
-    v /= 1024
-    u += 1
-  }
-  return `${v >= 100 ? Math.round(v) : v.toFixed(1)} ${units[u]}`
-}
-
-// 拍摄时间：YYYY-MM-DD HH:mm:ss（本机时区）
-function formatTaken(iso: string | null): string {
-  if (!iso) {
-    return ''
-  }
-  const d = new Date(iso)
-  const p = (n: number): string => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
-}
-
-// 快门：小于 1 秒写成 1/N 秒
-function formatShutter(s: number): string {
-  return s >= 1 ? `${Number(s.toFixed(1))}s` : `1/${Math.round(1 / s)}s`
-}
-
-// 机身：型号里已经带了厂商名就不重复
-function cameraOf(e: ExifInfoVO): string {
-  const make = e.make ?? ''
-  const model = e.model ?? ''
-  if (model && make && model.toLowerCase().startsWith(make.toLowerCase().split(' ')[0])) {
-    return model
-  }
-  return [make, model].filter(Boolean).join(' ')
-}
+export { formatBytes, type ExifVM, type NoticeVM }
 
 // 详情面板：单选时显示一张图的预览和信息，多选时显示已选张数（照原型右侧面板；名字、标签、R-18、复制移动在编辑阶段接入）
 export default defineComponent({
@@ -95,46 +46,25 @@ export default defineComponent({
       const fileId = gallery.primaryItem?.fileId
       return d.locations.find((l) => l.fileId === fileId) ?? d.locations[0]
     })
+    const categoryLocations = computed<ImageLocationVO[]>(() =>
+      detail.value?.locations.filter((l) => l.rootKind === 'CATEGORY') ?? []
+    )
+    const sourceLocations = computed<ImageLocationVO[]>(() =>
+      detail.value?.locations.filter((l) => l.rootKind === 'SOURCE') ?? []
+    )
+    const isArchived = computed(() => categoryLocations.value.length > 0)
+    const hasHealthyCategory = computed(() => categoryLocations.value.some((l) => !l.missing && !l.offline))
+    const primaryLocations = computed<ImageLocationVO[]>(() =>
+      isArchived.value ? categoryLocations.value : sourceLocations.value
+    )
     const fileName = computed(() => location.value?.path.split(/[/\\]/).pop() ?? '')
     // 原图打不开（目录找不到、文件不见了）时不能复制、移动
     const canTransfer = computed(() => !!location.value && !location.value.offline && !location.value.missing)
     const dims = computed(() => (detail.value?.width && detail.value.height ? `${detail.value.width}×${detail.value.height}` : ''))
     const size = computed(() => formatBytes(detail.value?.byteSize ?? 0))
 
-    const notice = computed<NoticeVM | null>(() => {
-      const loc = location.value
-      if (!detail.value || !loc) {
-        return null
-      }
-      if (loc.offline) {
-        return { kind: 'offline', title: '源文件已丢失' }
-      }
-      if (loc.missing) {
-        return { kind: 'missing', title: '源文件已丢失' }
-      }
-      if (detail.value.thumb === 'FAILED') {
-        return { kind: 'broken', title: '无法预览' }
-      }
-      return null
-    })
-
-    const exif = computed<ExifVM | null>(() => {
-      const e = detail.value?.exif
-      if (!e) {
-        return null
-      }
-      return {
-        taken: formatTaken(detail.value?.takenAt ?? null),
-        camera: cameraOf(e),
-        lens: e.lens ?? '',
-        params: [
-          { k: '焦距', v: e.focalLength ? `${Number(e.focalLength.toFixed(1))}mm` : '—' },
-          { k: '光圈', v: e.fNumber ? `f/${Number(e.fNumber.toFixed(1))}` : '—' },
-          { k: '快门', v: e.exposureTime ? formatShutter(e.exposureTime) : '—' },
-          { k: 'ISO', v: e.iso ? String(e.iso) : '—' }
-        ]
-      }
-    })
+    const notice = computed<NoticeVM | null>(() => buildNotice(detail.value, location.value))
+    const exif = computed<ExifVM | null>(() => buildExif(detail.value))
 
     // 名字：输入时不截断（会打断中文输入法），超过 15 个字计数变红、不保存；回车或失焦时保存，Esc 放弃
     // 没起过名字时输入框留空、文件名作为占位文字（文件名常常超过 15 个字，不能当成用户输入去计数）
@@ -178,9 +108,12 @@ export default defineComponent({
     const importText = computed(() => (viewStore.view === 'recent' && detail.value ? formatTaken(detail.value.importedAt) : ''))
 
     const fail = (err: unknown): void => toast.show(err instanceof Error ? err.message : String(err), 'error')
+    const onShowLocation = (fileId: number): void => {
+      showFileInFolder(fileId).catch(fail)
+    }
     const onShowInFolder = (): void => {
       if (location.value) {
-        showFileInFolder(location.value.fileId).catch(fail)
+        onShowLocation(location.value.fileId)
       }
     }
     const onOpenDefault = (): void => {
@@ -198,6 +131,64 @@ export default defineComponent({
     const aiView = computed(() => viewStore.page === 'gallery' && viewStore.view === 'ai')
 
     const singleBusy = ref(false)
+    const cleanupBusy = ref(false)
+
+    const onCopyImage = async (): Promise<void> => {
+      const loc = location.value
+      if (!loc || !canTransfer.value) {
+        return
+      }
+      try {
+        await copyImageToClipboard(loc.fileId)
+        toast.show('已复制到剪贴板')
+      } catch (err) {
+        fail(err)
+      }
+    }
+
+    const onPrimaryArchive = (): void => {
+      void transfer.open(isArchived.value ? 'relocate' : 'archive')
+    }
+
+    const cleanSourceCopy = async (fileId: number): Promise<void> => {
+      if (cleanupBusy.value || !hasHealthyCategory.value) {
+        return
+      }
+      cleanupBusy.value = true
+      try {
+        const res = await cleanupArchivedSources({ kind: 'files', fileIds: [fileId] })
+        if (res.files > 0) {
+          await gallery.afterEdit()
+          const batchId = res.batchId
+          const msg =
+            res.protectedUnverified > 0
+              ? `已清理 ${res.files} 份源目录副本，已保留 ${res.protectedUnverified} 份未校验副本`
+              : `已清理 ${res.files} 份源目录副本`
+          toast.show(
+            msg,
+            'ok',
+            batchId === null
+              ? undefined
+              : async () => {
+                  try {
+                    await undoDelete(batchId)
+                    await gallery.afterEdit()
+                  } catch (err) {
+                    fail(err)
+                  }
+                }
+          )
+        } else if (res.protectedUnverified > 0) {
+          toast.show('类目录文件校验未通过，已保留源图', 'error')
+        } else {
+          toast.show('没有可清理的源目录副本')
+        }
+      } catch (err) {
+        fail(err)
+      } finally {
+        cleanupBusy.value = false
+      }
+    }
 
     const askNono = (): void => {
       const d = detail.value
@@ -211,27 +202,6 @@ export default defineComponent({
         position: 1
       }])
       viewStore.showAssistant()
-    }
-
-    const resetSingle = async (): Promise<void> => {
-      const d = detail.value
-      if (!d || singleBusy.value) {
-        return
-      }
-      singleBusy.value = true
-      try {
-        const res = await resetSingleToSource(d.imageId)
-        if (res.skippedOnlyInCategory > 0 && res.resetImages === 0) {
-          toast.show('缺少在线源目录，已保留类目录里的原图', 'error')
-        } else {
-          toast.show(res.movedToSource > 0 ? '已移回源目录并清空整理记录' : '已回归源目录')
-        }
-        await Promise.all([gallery.afterEdit(), look.init()])
-      } catch (err) {
-        fail(err)
-      } finally {
-        singleBusy.value = false
-      }
     }
 
     const relookSingle = async (): Promise<void> => {
@@ -260,6 +230,11 @@ export default defineComponent({
       canTransfer,
       detail,
       location,
+      categoryLocations,
+      sourceLocations,
+      primaryLocations,
+      isArchived,
+      hasHealthyCategory,
       fileName,
       dims,
       size,
@@ -275,12 +250,16 @@ export default defineComponent({
       saveName,
       onNameEnter,
       onNameCancel,
+      onShowLocation,
       onShowInFolder,
       onOpenDefault,
       onZoomClick,
       singleBusy,
+      cleanupBusy,
+      onCopyImage,
+      onPrimaryArchive,
+      cleanSourceCopy,
       askNono,
-      resetSingle,
       relookSingle
     }
   }

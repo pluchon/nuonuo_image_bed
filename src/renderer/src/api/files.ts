@@ -1,4 +1,15 @@
-import type { DeleteResultVO, FileOpDoneVO, GalleryQueryDTO, TransferResultVO, TransferRootsVO } from '@shared/api'
+import type {
+  ArchivedCleanupResultVO,
+  ArchivedCleanupScopeDTO,
+  ArchivedSourceSummaryVO,
+  CopyImagesOptionsDTO,
+  DeleteResultVO,
+  FileOpDoneVO,
+  GalleryQueryDTO,
+  MoveImagesOptionsDTO,
+  TransferResultVO,
+  TransferRootsVO
+} from '@shared/api'
 import { unwrap } from './request'
 
 // 删除（先在库里藏起来，过几秒才进系统回收站，期间可以撤销）
@@ -17,13 +28,33 @@ export function fetchTransferRoots(): Promise<TransferRootsVO> {
 }
 
 // 移动到一个目录
-export function moveImages(query: GalleryQueryDTO, imageIds: number[], target: string): Promise<TransferResultVO> {
-  return unwrap(window.api.files.move(query, imageIds, target))
+export function moveImages(
+  query: GalleryQueryDTO,
+  imageIds: number[],
+  target: string,
+  options?: MoveImagesOptionsDTO
+): Promise<TransferResultVO> {
+  return unwrap(window.api.files.move(query, imageIds, target, options))
 }
 
 // 复制到一个或多个目录
-export function copyImages(query: GalleryQueryDTO, imageIds: number[], targets: string[]): Promise<TransferResultVO> {
-  return unwrap(window.api.files.copy(query, imageIds, targets))
+export function copyImages(
+  query: GalleryQueryDTO,
+  imageIds: number[],
+  targets: string[],
+  options?: CopyImagesOptionsDTO
+): Promise<TransferResultVO> {
+  return unwrap(window.api.files.copy(query, imageIds, targets, options))
+}
+
+// 统计可清理的已归档源图副本
+export function summarizeArchivedSources(scope: ArchivedCleanupScopeDTO): Promise<ArchivedSourceSummaryVO> {
+  return unwrap(window.api.files.cleanupArchivedSummary(scope))
+}
+
+// 清理已归档源图副本（进系统回收站）
+export function cleanupArchivedSources(scope: ArchivedCleanupScopeDTO): Promise<ArchivedCleanupResultVO> {
+  return unwrap(window.api.files.cleanupArchivedSources(scope))
 }
 
 // 撤销刚做的移动或复制

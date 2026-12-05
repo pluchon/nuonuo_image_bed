@@ -84,7 +84,7 @@ async function lightAndDarkPass(page: Page, mode: 'light' | 'dark'): Promise<voi
   await page.click('.tile >> nth=2', { modifiers: ['Control'] })
   await page.waitForSelector('.batch-panel')
   await s('07-batch')
-  await page.click('.batch-panel__act:has-text("复制到")')
+  await page.click('.batch-panel__act:has-text("归入类目录")')
   await page.waitForSelector('.transfer-dlg')
   await s('08-transfer')
   await page.keyboard.press('Escape')

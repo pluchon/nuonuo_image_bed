@@ -1,58 +1,73 @@
 import { defineStore } from 'pinia'
 import { markRaw } from 'vue'
-import type { GalleryQueryDTO, TransferResultVO, TransferRootsVO } from '@shared/api'
-import { copyImages, fetchTransferRoots, moveImages, undoTransfer } from '@/api/files'
+import type {
+  CopyImagesOptionsDTO,
+  GalleryQueryDTO,
+  MoveImagesOptionsDTO,
+  TransferResultVO,
+  TransferRootsVO
+} from '@shared/api'
+import { copyImageToClipboard, copyImages, fetchTransferRoots, moveImages, undoDelete, undoTransfer } from '@/api/files'
 import { fetchImageDetail } from '@/api/gallery'
-import { pickFolder } from '@/api/system'
 import { useGalleryStore } from './gallery'
+import { useLibraryStore } from './library'
+import { useSettingsStore } from './settings'
 import { useToastStore } from './toast'
+import { useViewStore } from './view'
+import {
+  dirKey,
+  errText,
+  formatTransferToast,
+  within,
+  type DirectTransferMode,
+  type TransferDialogMode,
+  type TransferMode
+} from './transferFormat'
 
-// 移动到… / 复制到…
-export type TransferMode = 'move' | 'copy'
+export type { DirectTransferMode, TransferDialogMode, TransferMode }
 
-// 错误信息
-function errText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
+export type TransferRunOptions = CopyImagesOptionsDTO & MoveImagesOptionsDTO
+
+export interface GalleryClipboard {
+  mode: 'copy' | 'cut'
+  ids: number[]
+  query: GalleryQueryDTO
 }
 
-// 路径所在的文件夹（不区分大小写比较用）
-function dirKey(path: string): string {
-  return path.slice(0, path.lastIndexOf('\\')).toLowerCase()
-}
-
-// child 在不在 parent 里面（含相等，不区分大小写）
-function within(parent: string, child: string): boolean {
-  const p = parent.replace(/\\+$/, '').toLowerCase()
-  const c = child.toLowerCase()
-  return c === p || c.startsWith(`${p}\\`)
-}
-
-// 最后一段名字
-function lastName(path: string): string {
-  return path.replace(/\\$/, '').split('\\').pop() ?? path
-}
-
-// 移动 / 复制对话框：选目标目录、执行、提示条上撤销
+// 归入 / 更换类目录对话框 + 图库剪贴板复制/剪切/粘贴
 export const useTransferStore = defineStore('transfer', {
   state: () => ({
-    mode: null as TransferMode | null,
+    mode: null as TransferDialogMode | null,
     // 打开时固定操作对象和来源视图，后台刷新或选中项变化不会改变本次文件操作。
     source: null as { ids: number[]; query: GalleryQueryDTO } | null,
     roots: null as TransferRootsVO | null,
-    // 选中的目标目录（移动只有一个）
+    // 选中的目标类目录（更换类目录只有一个）
     picked: [] as string[],
-    // 用系统对话框选的“其他位置”（可能在图库外）
-    others: [] as string[],
-    // 单张时：这张图所在的目录（“当前位置”）和已有副本的目录（复制时不能再选），都已转成小写
+    // 单张时：当前所在类目录（“当前位置”）和已有副本的目录，都已转成小写
     here: '',
     copies: [] as string[],
-    // 打开时自动展开到这些目录（当前位置、已有副本所在的目录），原样大小写
+    // 打开时自动展开到这些目录，原样大小写
     expandTo: [] as string[],
-    busy: false
+    cleanupSource: false,
+    hasSourceCopy: false,
+    busy: false,
+    clipboard: null as GalleryClipboard | null
   }),
+  getters: {
+    cutSet: (s): ReadonlySet<number> => new Set(s.clipboard?.mode === 'cut' ? s.clipboard.ids : []),
+    showCleanupOption: (s): boolean => {
+      if (s.mode !== 'archive' || !s.roots || !s.source) {
+        return false
+      }
+      if (s.source.ids.length === 1 && !s.hasSourceCopy) {
+        return false
+      }
+      return s.picked.some((p) => within(s.roots!.home, p))
+    }
+  },
   actions: {
-    // 打开对话框：读两组顶层目录；单张时记下当前位置和已有副本
-    async open(mode: TransferMode): Promise<void> {
+    // 打开类目录选择对话框：archive（归入类目录…）或 relocate（更换类目录…）
+    async open(mode: TransferDialogMode): Promise<void> {
       const gallery = useGalleryStore()
       const ids = gallery.targets()
       const query = gallery.query()
@@ -60,15 +75,15 @@ export const useTransferStore = defineStore('transfer', {
         return
       }
       const source = markRaw({ ids, query })
-      const fileId = gallery.primaryItem?.fileId
       this.source = source
       this.mode = mode
       this.roots = null
       this.picked = []
-      this.others = []
       this.here = ''
       this.copies = []
       this.expandTo = []
+      this.hasSourceCopy = false
+      this.cleanupSource = mode === 'archive' ? Boolean(useSettingsStore().values.cleanupSourceAfterArchive) : false
       try {
         const cachedDetail = gallery.detail?.imageId === ids[0] ? gallery.detail : null
         const [roots, detail] = await Promise.all([
@@ -77,10 +92,15 @@ export const useTransferStore = defineStore('transfer', {
         ])
         if (this.source !== source) return
         if (detail) {
-          const loc = detail.locations.find((l) => l.fileId === fileId) ?? detail.locations[0]
-          this.here = loc ? dirKey(loc.path) : ''
+          const loc =
+            detail.locations.find((l) => l.rootKind === 'CATEGORY' && !l.missing && !l.offline) ??
+            detail.locations.find((l) => l.rootKind === 'CATEGORY')
+          this.here = mode === 'relocate' && loc ? dirKey(loc.path) : ''
           this.copies = detail.locations.map((l) => dirKey(l.path))
-          const dirs = (mode === 'copy' ? detail.locations : loc ? [loc] : []).map((l) => l.path.slice(0, l.path.lastIndexOf('\\')))
+          this.hasSourceCopy = detail.locations.some((l) => l.rootKind === 'SOURCE' && !l.missing && !l.offline)
+          const dirs = (mode === 'archive' ? detail.locations : loc ? [loc] : []).map((l) =>
+            l.path.slice(0, l.path.lastIndexOf('\\'))
+          )
           this.expandTo = [...new Set(dirs)]
         }
         this.roots = roots
@@ -99,53 +119,118 @@ export const useTransferStore = defineStore('transfer', {
     // 这个目录能不能选；不能选时返回行尾的说明
     lockOf(path: string): string {
       const key = path.toLowerCase()
-      if (key === this.here) {
+      if (this.here && key === this.here) {
         return '当前位置'
       }
-      if (this.mode === 'copy' && this.copies.includes(key)) {
+      if (this.mode === 'archive' && this.copies.includes(key)) {
         return '已有副本'
       }
       return ''
     },
-    // 这个文件夹在不在图库里（某个源目录或类目录所在的图库文件夹里）
-    inLibrary(path: string): boolean {
-      const roots = this.roots
-      return !!roots && (within(roots.home, path) || roots.sources.some((s) => within(s.path, path)))
+    setCleanupSource(next: boolean): void {
+      this.cleanupSource = next
+      void useSettingsStore()
+        .update({ cleanupSourceAfterArchive: next })
+        .catch((err) => {
+          useToastStore().show(errText(err), 'error')
+        })
     },
-    // “其他位置…”：用 Windows 自己的选文件夹对话框，选好的加进列表并选中
-    async pickOther(): Promise<void> {
-      const mode = this.mode
-      const source = this.source
-      if (!mode || !this.roots || this.busy) {
-        return
-      }
-      try {
-        const path = await pickFolder(mode === 'move' ? '移动到…' : '复制到…')
-        if (!path || this.source !== source) {
-          return
-        }
-        if (!this.others.some((p) => p.toLowerCase() === path.toLowerCase())) {
-          this.others = [...this.others, path]
-        }
-        if (!this.picked.includes(path)) {
-          this.toggle(path)
-        }
-      } catch (err) {
-        useToastStore().show(errText(err), 'error')
-      }
-    },
-    // 点一行：移动单选，复制多选
+    // 点一行：更换类目录单选，归入类目录多选
     toggle(path: string): void {
       if (this.lockOf(path)) {
         return
       }
-      if (this.mode === 'move') {
+      if (this.mode === 'relocate') {
         this.picked = [path]
       } else {
         this.picked = this.picked.includes(path) ? this.picked.filter((p) => p !== path) : [...this.picked, path]
       }
     },
-    // 执行：成功后刷新列表，提示条上可以撤销；有失败的报原因
+    // Ctrl + C：单张同时写入系统剪贴板（方便外发）与图库剪贴板；多选写入图库剪贴板
+    async copySelection(): Promise<void> {
+      const gallery = useGalleryStore()
+      const toast = useToastStore()
+      const ids = gallery.targets()
+      const query = gallery.query()
+      if (!ids.length || !query) {
+        return
+      }
+      if (!gallery.multi && gallery.primaryItem?.fileId !== undefined) {
+        try {
+          await copyImageToClipboard(gallery.primaryItem.fileId)
+        } catch (err) {
+          toast.show(errText(err), 'error')
+          return
+        }
+      }
+      this.clipboard = markRaw<GalleryClipboard>({ mode: 'copy', ids: [...ids], query })
+      toast.show(ids.length === 1 ? '已复制图片' : `已复制 ${ids.length} 张图片`)
+    },
+    // Ctrl + X：记下待剪切移动的图片列表
+    cutSelection(): void {
+      const gallery = useGalleryStore()
+      const toast = useToastStore()
+      const ids = gallery.targets()
+      const query = gallery.query()
+      if (!ids.length || !query) {
+        return
+      }
+      this.clipboard = markRaw<GalleryClipboard>({ mode: 'cut', ids: [...ids], query })
+      toast.show(ids.length === 1 ? '已剪切图片' : `已剪切 ${ids.length} 张图片`)
+    },
+    clearClipboard(): void {
+      this.clipboard = null
+    },
+    // Ctrl + V：粘贴到当前所在的源目录或类目录
+    async pasteIntoCurrentDir(): Promise<void> {
+      const clip = this.clipboard
+      if (!clip || this.busy) {
+        return
+      }
+      const viewStore = useViewStore()
+      const toast = useToastStore()
+      if (viewStore.page !== 'gallery' || viewStore.view !== 'dir' || !viewStore.dir) {
+        toast.show('先切到具体的源目录或类目录再粘贴')
+        return
+      }
+      const dir = viewStore.dir
+      let targetAbs: string
+      if (dir.kind === 'source') {
+        const src = useLibraryStore().overview?.sources.find((s) => s.id === dir.id)
+        if (!src || src.offline) {
+          toast.show('目标源目录当前不可用', 'error')
+          return
+        }
+        targetAbs = dir.sub ? `${src.path}\\${dir.sub}` : src.path
+      } else {
+        let home = this.roots?.home
+        if (!home) {
+          try {
+            const roots = await fetchTransferRoots()
+            this.roots = roots
+            home = roots.home
+          } catch (err) {
+            toast.show(errText(err), 'error')
+            return
+          }
+        }
+        targetAbs = `${home.replace(/\\+$/, '')}\\${dir.name}`
+      }
+      this.busy = true
+      try {
+        if (clip.mode === 'copy') {
+          await this.runDirect('copy', clip.query, clip.ids, [targetAbs], { allowDuplicateInDir: true })
+        } else {
+          const ok = await this.runDirect('move', clip.query, clip.ids, [targetAbs])
+          if (ok && this.clipboard === clip) {
+            this.clipboard = null
+          }
+        }
+      } finally {
+        this.busy = false
+      }
+    },
+    // 执行对话框确认
     async confirm(): Promise<void> {
       const source = this.source
       const mode = this.mode
@@ -153,24 +238,52 @@ export const useTransferStore = defineStore('transfer', {
         return
       }
       this.busy = true
-      const ok = await this.runDirect(mode, source.query, source.ids, this.picked)
+      const options: TransferRunOptions | undefined =
+        mode === 'relocate'
+          ? { preferCategorySource: true }
+          : mode === 'archive' && this.cleanupSource && this.showCleanupOption
+            ? { cleanupArchivedSource: true }
+            : undefined
+      const ok = await this.runDirect(mode, source.query, source.ids, this.picked, options)
       this.busy = false
       if (ok) {
         this.close()
       }
     },
-    // 执行移动 / 复制（对话框确认、拖到侧栏源目录上都走这里）；成功返回 true
-    async runDirect(mode: TransferMode, query: GalleryQueryDTO, rawIds: number[], rawTargets: string[]): Promise<boolean> {
+    // 执行移动 / 复制（对话框确认、拖到侧栏源目录、快捷键粘贴都走这里）；成功返回 true
+    async runDirect(
+      mode: TransferMode,
+      query: GalleryQueryDTO,
+      rawIds: number[],
+      rawTargets: string[],
+      options?: TransferRunOptions
+    ): Promise<boolean> {
       const gallery = useGalleryStore()
       const toast = useToastStore()
       // 都可能是响应式数组，IPC 只能传普通数组
       const ids = [...rawIds]
       const targets = [...rawTargets]
       try {
-        const res = mode === 'move' ? await moveImages(query, ids, targets[0]) : await copyImages(query, ids, targets)
+        const isMoveLike = mode === 'move' || mode === 'relocate'
+        const moveOpts: MoveImagesOptionsDTO | undefined =
+          mode === 'relocate' || options?.preferCategorySource ? { preferCategorySource: true } : undefined
+        const copyOpts: CopyImagesOptionsDTO | undefined =
+          !isMoveLike && (options?.cleanupArchivedSource || options?.allowDuplicateInDir)
+            ? {
+                ...(options.cleanupArchivedSource ? { cleanupArchivedSource: true } : {}),
+                ...(options.allowDuplicateInDir ? { allowDuplicateInDir: true } : {})
+              }
+            : undefined
+        const res = isMoveLike
+          ? moveOpts
+            ? await moveImages(query, ids, targets[0], moveOpts)
+            : await moveImages(query, ids, targets[0])
+          : copyOpts
+            ? await copyImages(query, ids, targets, copyOpts)
+            : await copyImages(query, ids, targets)
         await gallery.afterEdit()
         this.report(mode, res, targets)
-        return true
+        return res.failed === 0
       } catch (err) {
         toast.show(errText(err), 'error')
         return false
@@ -179,43 +292,36 @@ export const useTransferStore = defineStore('transfer', {
     // 结果提示：全失败、部分失败报红；都在原处时说明没动；成功带撤销
     report(mode: TransferMode, res: TransferResultVO, picked: string[]): void {
       const toast = useToastStore()
-      const verb = mode === 'move' ? '移动' : '复制'
-      if (res.failed > 0) {
-        toast.show(`有 ${res.failed} 张没${verb}成功：${res.error ?? '原因不明'}`, 'error')
+      const plan = formatTransferToast(mode, res, picked)
+      if (!plan.canUndo) {
+        toast.show(plan.text, plan.tone)
         return
       }
-      if (res.done === 0) {
-        toast.show(mode === 'move' ? '已经在这个目录里了' : '这些目录里已经有了')
-        return
-      }
-      // 移到图库外：说清楚图离开了图库（撤销可以挪回来）
-      const outside = mode === 'move' && !this.inLibrary(picked[0])
-      const text =
-        mode === 'move'
-          ? outside
-            ? `已把 ${res.done} 张移出图库，放到「${lastName(picked[0])}」`
-            : `已移动 ${res.done} 张到「${lastName(picked[0])}」`
-          : picked.length === 1
-            ? `已复制 ${res.done} 张到「${lastName(picked[0])}」`
-            : `已生成 ${res.done} 份副本`
       const batchId = res.batchId
-      toast.show(
-        res.skipped > 0 ? `${text}，跳过 ${res.skipped} 项` : text,
-        'ok',
-        batchId === null
-          ? undefined
-          : async () => {
-              try {
-                const undo = await undoTransfer(batchId)
-                await useGalleryStore().afterEdit()
-                if (undo.failed > 0) {
-                  toast.show(`有 ${undo.failed} 张没撤销成功：${undo.error ?? '原因不明'}`, 'error')
-                }
-              } catch (err) {
-                toast.show(errText(err), 'error')
-              }
+      const cleanupBatchId = res.cleanupBatchId ?? null
+      toast.show(plan.text, 'ok', async () => {
+        if (cleanupBatchId !== null) {
+          try {
+            await undoDelete(cleanupBatchId)
+          } catch {
+            toast.show('源图已进回收站，请先从回收站还原，已保留类目录文件', 'error')
+            return
+          }
+        }
+        try {
+          if (batchId !== null) {
+            const undo = await undoTransfer(batchId)
+            await useGalleryStore().afterEdit()
+            if (undo.failed > 0) {
+              toast.show(`有 ${undo.failed} 张没撤销成功：${undo.error ?? '原因不明'}`, 'error')
             }
-      )
+            return
+          }
+          await useGalleryStore().afterEdit()
+        } catch (err) {
+          toast.show(errText(err), 'error')
+        }
+      })
     }
   }
 })

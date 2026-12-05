@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
-import { DIR_NAME_MAX, type DirNodeVO, type FolderRefDTO } from '@shared/api'
+import { DIR_NAME_MAX, type ArchivedSourceSummaryVO, type DirNodeVO, type FolderRefDTO } from '@shared/api'
+import { cleanupArchivedSources, summarizeArchivedSources, undoDelete } from '@/api/files'
 import { createFolder, deleteFolder, fetchDirChildren, openFolder, removeSource, renameFolder } from '@/api/folders'
+import { useGalleryStore } from './gallery'
 import { useLibraryStore } from './library'
 import { useScanStore } from './scan'
 import { useToastStore } from './toast'
@@ -48,6 +50,11 @@ export interface FolderMenu {
   y: number
 }
 
+// 侧栏确认弹窗动作：删除/移除目录，或清理已归档源图
+export type FolderDangerAction =
+  | { kind: 'remove-folder'; ref: FolderRefDTO; label: string }
+  | { kind: 'cleanup-archived'; ref: Extract<FolderRefDTO, { kind: 'source' }>; label: string; summary: ArchivedSourceSummaryVO }
+
 // 侧栏目录树：展开状态、子目录、行内输入、右键菜单、删除 / 移除确认
 export const useFoldersStore = defineStore('folders', {
   state: () => ({
@@ -58,8 +65,8 @@ export const useFoldersStore = defineStore('folders', {
     draft: '',
     busy: false,
     menu: null as FolderMenu | null,
-    // 删除类目录 / 从图库移除源目录的确认
-    danger: null as { ref: FolderRefDTO; label: string } | null
+    // 删除类目录 / 从图库移除源目录 / 清理已归档源图的确认
+    danger: null as FolderDangerAction | null
   }),
   getters: {
     isOpen: (s) => (ref: FolderRefDTO): boolean => !!s.open[folderKey(ref)],
@@ -225,7 +232,38 @@ export const useFoldersStore = defineStore('folders', {
     // 删除类目录 / 从图库移除源目录：先确认
     askDanger(ref: FolderRefDTO, label: string): void {
       this.menu = null
-      this.danger = { ref, label }
+      this.danger = { kind: 'remove-folder', ref, label }
+    },
+    // 清理源目录里已归档的源图：先统计，有可清理项再弹窗确认
+    async askCleanupArchived(ref: Extract<FolderRefDTO, { kind: 'source' }>, label: string): Promise<void> {
+      this.menu = null
+      if (this.busy) {
+        return
+      }
+      this.busy = true
+      try {
+        const summary = await summarizeArchivedSources({
+          kind: 'source',
+          rootId: ref.id,
+          sub: ref.sub || undefined
+        })
+        if (summary.files === 0) {
+          useToastStore().show(
+            summary.skippedOffline > 0 ? '类目录或源目录离线，暂无法清理' : '没有已归档可清理的源图'
+          )
+          return
+        }
+        this.danger = {
+          kind: 'cleanup-archived',
+          ref: { kind: 'source', id: ref.id, sub: ref.sub },
+          label,
+          summary
+        }
+      } catch (err) {
+        useToastStore().show(errText(err), 'error')
+      } finally {
+        this.busy = false
+      }
     },
     cancelDanger(): void {
       this.danger = null
@@ -239,6 +277,42 @@ export const useFoldersStore = defineStore('folders', {
       const toast = useToastStore()
       this.busy = true
       try {
+        if (target.kind === 'cleanup-archived') {
+          const res = await cleanupArchivedSources({
+            kind: 'source',
+            rootId: target.ref.id,
+            sub: target.ref.sub || undefined
+          })
+          this.danger = null
+          await Promise.all([useGalleryStore().afterEdit(), this.afterChange()])
+          if (res.files === 0) {
+            toast.show(
+              res.protectedUnverified > 0 ? '类目录文件校验未通过，已保留源图' : '没有可清理的已归档源图',
+              res.protectedUnverified > 0 ? 'error' : 'ok'
+            )
+            return
+          }
+          const batchId = res.batchId
+          const msg =
+            res.protectedUnverified > 0
+              ? `已清理 ${res.files} 份已归档源图，已保留 ${res.protectedUnverified} 份未校验副本`
+              : `已清理 ${res.files} 份已归档源图`
+          toast.show(
+            msg,
+            'ok',
+            batchId === null
+              ? undefined
+              : async () => {
+                  try {
+                    await undoDelete(batchId)
+                    await Promise.all([useGalleryStore().afterEdit(), this.afterChange()])
+                  } catch (err) {
+                    toast.show(errText(err), 'error')
+                  }
+                }
+          )
+          return
+        }
         if (target.ref.kind === 'source') {
           await removeSource(target.ref.id)
           toast.show(`已从图库移除「${target.label}」`)

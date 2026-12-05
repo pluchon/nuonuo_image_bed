@@ -223,6 +223,9 @@ export async function getImageDetail(imageId: number): Promise<ImageDetailVO> {
     tags: await findTagsOfImage(imageId),
     locations: rows.map((r) => ({
       fileId: r.fileId,
+      rootKind: r.rootKind,
+      rootName: r.rootName,
+      relPath: r.relPath,
       path: join(r.rootPath, r.relPath),
       missing: r.fileStatus === 'MISSING',
       offline: offline.has(r.rootId)

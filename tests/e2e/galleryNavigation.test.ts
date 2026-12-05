@@ -3,14 +3,17 @@ import { join } from 'node:path'
 import sharp from 'sharp'
 import { afterEach, expect, it } from 'vitest'
 import { closeLeftoverApps, freshCase, launchApp, shot } from './support/app'
-import { importFolder, stubFolderPick } from './support/picker'
+import { importFolder } from './support/picker'
 
 afterEach(closeLeftoverApps)
 
-async function openGallery(name: string, count = 2) {
+async function openGallery(name: string, count = 2, categories: string[] = []) {
   const dirs = freshCase(name)
   const source = join(dirs.root, '图库样本')
   mkdirSync(source, { recursive: true })
+  for (const cat of categories) {
+    mkdirSync(join(dirs.library, cat), { recursive: true })
+  }
   const samples = [
     { filename: '第一张.png', width: 64, color: '#ff0000' },
     { filename: '第二张.png', width: 36, color: '#00ff00' }
@@ -289,11 +292,9 @@ it('目录确认框打开时屏蔽网格快捷键，退出动画期间恢复复�
   expect(await page.locator('.filter-bar__input').evaluate((input) => document.activeElement === input)).toBe(true)
 })
 
-it.each(['复制', '移动'])('目录列表响应缓慢时，%s操作仍使用发起操作时的图片', async (action) => {
-  const { app, page, dirs } = await openGallery(`gallery-transfer-selection-${action}`)
-  const target = join(dirs.root, '目标目录')
-  mkdirSync(target)
-  await stubFolderPick(app, target)
+it('目录列表响应缓慢时，归档操作仍使用发起操作时的图片', async () => {
+  const { app, page, dirs } = await openGallery('gallery-archive-selection', 2, ['猫猫'])
+  const target = join(dirs.library, '猫猫')
   const roots = await page.evaluate(() => window.api.files.transferRoots())
   expect(roots.ok).toBe(true)
   await app.evaluate(({ ipcMain }, result) => {
@@ -305,12 +306,12 @@ it.each(['复制', '移动'])('目录列表响应缓慢时，%s操作仍使用�
   }, roots)
   await page.locator('.tile:has-text("第一张.png")').click()
   await page.locator('#nameInput[placeholder="第一张.png"]').waitFor()
-  const start = page.getByRole('button', { name: `${action}到…`, exact: true })
+  const start = page.getByRole('button', { name: '归入类目录…', exact: true })
   await start.evaluate((button) => {
     button.click()
     document.querySelector<HTMLElement>('.tile[aria-label="第二张.png"]')!.click()
   })
-  await page.locator('.transfer-dlg__pick').click()
+  await page.locator('.transfer-dlg__row:has-text("猫猫")').click()
   await page.locator('.transfer-dlg__confirm').click()
   await expect.poll(() => readdirSync(target)).toHaveLength(1)
   expect(readdirSync(target)).toEqual(['第一张.png'])

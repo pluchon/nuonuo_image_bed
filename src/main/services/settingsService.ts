@@ -83,6 +83,7 @@ const VALIDATORS: Record<SettingKey, Validator> = {
   watchChanges: bool,
   scanFormats: formats,
   skipSmall: oneOf(SKIP_SMALL_OPTIONS),
+  cleanupSourceAfterArchive: bool,
   categoryHome: dirPath
 }
 
