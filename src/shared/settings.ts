@@ -58,6 +58,7 @@ export interface AppSettings {
   watchChanges: boolean
   scanFormats: ScanFormat[]
   skipSmall: SkipSmall
+  cleanupSourceAfterArchive: boolean
   // 兼容旧版保存的类目录路径，只读。
   categoryHome: string | null
 }
@@ -81,6 +82,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   watchChanges: true,
   scanFormats: [...SCAN_FORMATS],
   skipSmall: 'none',
+  cleanupSourceAfterArchive: false,
   categoryHome: null
 }
 

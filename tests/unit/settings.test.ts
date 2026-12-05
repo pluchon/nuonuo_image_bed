@@ -28,6 +28,7 @@ describe('设置校验', () => {
     [{ glassBlur: 3 }],
     [{ panelClarity: 1.5 }],
     [{ glass: 'yes' }],
+    [{ cleanupSourceAfterArchive: 'yes' }],
     [{ scanFormats: [] }],
     [{ scanFormats: ['TIFF'] }],
     [{ categoryHome: 'relative\\dir' }],
@@ -90,6 +91,14 @@ describe('设置读写（PGlite）', () => {
   it('不合法的修改整体不写入', async () => {
     await expect(updateSettings({ appearance: 'light', glassBlur: 0 })).rejects.toThrow()
     expect((await getSettings()).appearance).toBe('system')
+  })
+
+  it('cleanupSourceAfterArchive 默认为 false，可校验并持久化为 true', async () => {
+    expect(DEFAULT_SETTINGS.cleanupSourceAfterArchive).toBe(false)
+    expect(validateSettingsPatch({ cleanupSourceAfterArchive: true })).toEqual({ cleanupSourceAfterArchive: true })
+    const updated = await updateSettings({ cleanupSourceAfterArchive: true })
+    expect(updated.cleanupSourceAfterArchive).toBe(true)
+    expect((await getSettings()).cleanupSourceAfterArchive).toBe(true)
   })
 
   it('关掉再打开后设置还在', async () => {

@@ -79,7 +79,7 @@ function reason(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-interface DeletableFileRow {
+export interface DeletableFileRow {
   imageId: number
   fileId: number
   rootPath: string
@@ -88,7 +88,7 @@ interface DeletableFileRow {
 }
 
 // 共享删除核心：写 WAL 日志、库内隐藏文件记录，延迟进回收站以支持撤销
-async function deleteByFileRows(usable: DeletableFileRow[], summary: string, skipped = 0): Promise<DeleteResultVO> {
+export async function scheduleDeleteFileRows(usable: DeletableFileRow[], summary: string, skipped = 0): Promise<DeleteResultVO> {
   const images = new Set(usable.map((r) => r.imageId)).size
   const { db } = getDatabase()
   const batchId = await db.transaction(async (tx) => {
@@ -135,7 +135,7 @@ export async function deleteImages(query: GalleryQueryDTO, rawIds: unknown): Pro
     throw new BizError(rows.length > 0 ? 'DEPENDENCY_FAILED' : 'NOT_FOUND', rows.length > 0 ? '源目录找不到，删不了' : '这些图已经不在图库里了')
   }
   const images = new Set(usable.map((r) => r.imageId)).size
-  return deleteByFileRows(usable, `删除 ${images} 张`, rows.length - usable.length)
+  return scheduleDeleteFileRows(usable, `删除 ${images} 张`, rows.length - usable.length)
 }
 
 // 按特定文件位置 id 列表删除：仅删除指定副本位置，不误删同一 imageId 下的其他副本
@@ -150,7 +150,7 @@ export async function deleteImageFiles(rawFileIds: unknown): Promise<DeleteResul
   if (usable.length === 0) {
     throw new BizError(rows.length > 0 ? 'DEPENDENCY_FAILED' : 'NOT_FOUND', rows.length > 0 ? '源目录找不到，删不了' : '这些文件已经不在图库里了')
   }
-  return deleteByFileRows(usable, `清理 ${usable.length} 个重复文件`, rows.length - usable.length)
+  return scheduleDeleteFileRows(usable, `清理 ${usable.length} 个重复文件`, rows.length - usable.length)
 }
 
 // 撤销还没执行的删除：文件记录恢复（文件还在就是正常，不在就是找不到），日志标成已撤销

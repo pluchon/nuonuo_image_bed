@@ -48,7 +48,7 @@
               v-for="t in row.tiles"
               :key="t.id"
               class="tile"
-              :class="{ 'tile--on': gallery.isSelected(t.id), 'tile--multi': gallery.multi }"
+              :class="{ 'tile--on': gallery.isSelected(t.id), 'tile--multi': gallery.multi, 'tile--cut': transfer.cutSet.has(t.id) }"
               type="button"
               :data-id="t.id"
               :aria-label="item(t.id).name"

@@ -1,5 +1,6 @@
-import { computed, defineComponent, onMounted, watch } from 'vue'
+import { computed, defineComponent, onBeforeUnmount, onMounted, watch } from 'vue'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
+import { hasInteractiveModal } from '@/components/dialogs/modal'
 import NonoArt from '@/components/nono/NonoArt.vue'
 import DetailPanel from '@/components/gallery/DetailPanel.vue'
 import FilterBar from '@/components/gallery/FilterBar.vue'
@@ -9,6 +10,8 @@ import RightPanel from '@/components/layout/RightPanel.vue'
 import { useGalleryStore } from '@/stores/gallery'
 import { useLibraryStore } from '@/stores/library'
 import { usePickerStore } from '@/stores/picker'
+import { useTransferStore } from '@/stores/transfer'
+import { useViewerStore } from '@/stores/viewer'
 import { useViewStore } from '@/stores/view'
 
 // 主区：第一次打开、读取失败，以及筛选栏 + 状态横幅 + 图片网格 + 详情面板
@@ -20,6 +23,8 @@ export default defineComponent({
     const picker = usePickerStore()
     const viewStore = useViewStore()
     const gallery = useGalleryStore()
+    const transfer = useTransferStore()
+    const viewer = useViewerStore()
 
     const hasFilters = computed(() => gallery.onlyR18 || gallery.onlyHere || gallery.tagIds.length > 0 || gallery.dirs.length > 0 ||
       Object.values(gallery.more).some((values) => values?.length))
@@ -49,6 +54,45 @@ export default defineComponent({
       return n > 1 ? `删除这 ${n} 张图？` : '删除这张图？'
     })
 
+    // 全局网格剪贴板快捷键（支持空源目录/空类目录直接 Ctrl+V 粘贴）
+    const onClipboardKey = (e: KeyboardEvent): void => {
+      const el = e.target as HTMLElement | null
+      if (
+        viewStore.page !== 'gallery' ||
+        viewer.open ||
+        hasInteractiveModal() ||
+        el?.closest('.filter-bar, .filter-chips') ||
+        el?.matches('input, textarea, select') ||
+        el?.isContentEditable ||
+        e.altKey ||
+        e.shiftKey
+      ) {
+        return
+      }
+      if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey) {
+        if (transfer.clipboard?.mode === 'cut') {
+          transfer.clearClipboard()
+        }
+        return
+      }
+      if (!(e.ctrlKey || e.metaKey)) {
+        return
+      }
+      const key = e.key.toLowerCase()
+      if (key === 'c') {
+        if (window.getSelection()?.toString()) return
+        e.preventDefault()
+        void transfer.copySelection()
+      } else if (key === 'x') {
+        if (window.getSelection()?.toString()) return
+        e.preventDefault()
+        transfer.cutSelection()
+      } else if (key === 'v' && transfer.clipboard) {
+        e.preventDefault()
+        void transfer.pasteIntoCurrentDir()
+      }
+    }
+
     // 切换视图：清掉搜索和开关，重新查
     watch(
       () => [viewStore.view, viewStore.dir] as const,
@@ -61,6 +105,11 @@ export default defineComponent({
     onMounted(() => {
       gallery.resetFilters()
       void gallery.load()
+      window.addEventListener('keydown', onClipboardKey)
+    })
+
+    onBeforeUnmount(() => {
+      window.removeEventListener('keydown', onClipboardKey)
     })
 
     const showUntagged = (): void => viewStore.show('untagged')

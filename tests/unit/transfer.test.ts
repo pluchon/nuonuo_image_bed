@@ -80,7 +80,7 @@ describe('文件操作：移动和复制', () => {
     const res = await moveImages(ALL, [1, 2], join(source, 'sub'))
     expect(res).toMatchObject({ done: 2, skipped: 0, failed: 0 })
     expect(await where(1)).toEqual(['pics\\sub\\a.jpg'])
-    expect(await where(2)).toEqual(['pics\\sub\\b (2).jpg'])
+    expect(await where(2)).toEqual(['pics\\sub\\b-副本.jpg'])
     expect(readFileSync(join(source, 'sub', 'b.jpg'), 'utf8')).toBe('OTHER')
     expect(existsSync(join(source, 'a.jpg'))).toBe(false)
     // 已经在那里的跳过
@@ -124,20 +124,20 @@ describe('文件操作：移动和复制', () => {
     expect(copied).toMatchObject({ done: 1, failed: 0 })
     // 同名不覆盖，加编号；图库里的位置不变
     expect(readFileSync(join(out, 'a.jpg'), 'utf8')).toBe('SOMEONE ELSE')
-    expect(readFileSync(join(out, 'a (2).jpg'), 'utf8')).toBe('A')
+    expect(readFileSync(join(out, 'a-副本.jpg'), 'utf8')).toBe('A')
     expect(await where(1)).toEqual(before)
     // 撤销导出：复制出来的进回收站
     await undoTransfer(copied.batchId)
-    expect(existsSync(join(out, 'a (2).jpg'))).toBe(false)
+    expect(existsSync(join(out, 'a-副本.jpg'))).toBe(false)
 
     const moved = await moveImages(ALL, [1], out)
     expect(moved).toMatchObject({ done: 1, failed: 0 })
-    expect(readFileSync(join(out, 'a (2).jpg'), 'utf8')).toBe('A')
+    expect(readFileSync(join(out, 'a-副本.jpg'), 'utf8')).toBe('A')
     // 移出图库：这张图没有位置了（名字、标签还在），列表里也就没有它
     await expect(getImageDetail(1)).rejects.toThrow()
     expect(await undoTransfer(moved.batchId)).toMatchObject({ done: 1, failed: 0 })
     expect(await where(1)).toEqual(before)
-    expect(existsSync(join(out, 'a (2).jpg'))).toBe(false)
+    expect(existsSync(join(out, 'a-副本.jpg'))).toBe(false)
   })
 
   it('恢复旧版日志时，无法证明归属的空文件及同名文件都保留', async () => {
@@ -194,16 +194,16 @@ describe('文件操作：移动和复制', () => {
     `)
     try {
       await expect(copyImages(ALL, [1], [target])).rejects.toThrow()
-      expect(readFileSync(join(target, 'a (2).jpg'), 'utf8')).toBe('A')
+      expect(readFileSync(join(target, 'a-副本.jpg'), 'utf8')).toBe('A')
       expect(await where(1)).toEqual(['pics\\a.jpg'])
     } finally {
       await pg.exec('DROP TRIGGER reject_test_copy ON image_file; DROP FUNCTION reject_test_copy();')
     }
     expect(await recoverFileOps()).toBe(1)
-    expect(await where(1)).toEqual(['library\\提交中断\\a (2).jpg', 'pics\\a.jpg'])
+    expect(await where(1)).toEqual(['library\\提交中断\\a-副本.jpg', 'pics\\a.jpg'])
     expect(readFileSync(join(target, 'a.jpg'), 'utf8')).toBe('原有文件')
     expect(await recoverFileOps()).toBe(0)
-    expect(existsSync(join(target, 'a (3).jpg'))).toBe(false)
+    expect(existsSync(join(target, 'a-副本2.jpg'))).toBe(false)
   })
 
   it('撤销移动或复制前目标被同名文件替换，保留新文件', async () => {
@@ -224,7 +224,7 @@ describe('文件操作：移动和复制', () => {
   })
 
   it('移动中断后占位文件被替换，重启时保留该文件', async () => {
-    const from = join(source, 'sub', 'b (2).jpg')
+    const from = join(source, 'sub', 'b-副本.jpg')
     const to = join(library, '猫猫', '故障留存.jpg')
     writeFileSync(to, '这是一张后来放进来的图片')
     const { db } = getDatabase()
@@ -240,7 +240,7 @@ describe('文件操作：移动和复制', () => {
   })
 
   it('改名已写入磁盘但索引事务尚未提交，重启恢复原图片的位置', async () => {
-    const from = join(source, 'sub', 'b (2).jpg')
+    const from = join(source, 'sub', 'b-副本.jpg')
     const to = join(library, '猫猫', '移动完成.jpg')
     renameSync(from, to)
     const { db } = getDatabase()
@@ -255,6 +255,85 @@ describe('文件操作：移动和复制', () => {
     expect(await recoverFileOps()).toBe(0)
   })
 
+  it('preferCategorySource 为 true 时优先移动类目录副本，保留外部源图且支持撤销', async () => {
+    const oldCatDir = join(library, '旧类目录')
+    const newCatDir = join(library, '新类目录')
+    mkdirSync(oldCatDir, { recursive: true })
+    mkdirSync(newCatDir, { recursive: true })
+    const srcFile = join(source, 'cat-pref.jpg')
+    const oldCatFile = join(oldCatDir, 'cat-pref.jpg')
+    writeFileSync(srcFile, 'CAT-PREF')
+    writeFileSync(oldCatFile, 'CAT-PREF')
+
+    const { pg } = getDatabase()
+    const imgRes = await pg.query<{ id: number }>(
+      `INSERT INTO image (content_hash, format, byte_size) VALUES ($1, 'JPG', 8) RETURNING id`,
+      [hashBuffer(Buffer.from('CAT-PREF'))]
+    )
+    const imageId = imgRes.rows[0].id
+    const catRootRes = await pg.query<{ id: number }>(
+      `SELECT id FROM library_root WHERE kind = 'CATEGORY' AND delete_state = 0 LIMIT 1`
+    )
+    const catRootId = catRootRes.rows[0].id
+    // 先登记 SOURCE 再登记 CATEGORY，验证 preferCategorySource 不会误挑顺序在前的源目录副本
+    await pg.query(
+      `INSERT INTO image_file (image_id, root_id, rel_path, mtime) VALUES ($1, 1, 'cat-pref.jpg', now()), ($1, $2, '旧类目录\\cat-pref.jpg', now())`,
+      [imageId, catRootId]
+    )
+
+    const moved = await moveImages(ALL, [imageId], newCatDir, { preferCategorySource: true })
+    expect(moved).toMatchObject({ done: 1, skipped: 0, failed: 0 })
+    expect(existsSync(srcFile)).toBe(true)
+    expect(existsSync(oldCatFile)).toBe(false)
+    expect(readFileSync(join(newCatDir, 'cat-pref.jpg'), 'utf8')).toBe('CAT-PREF')
+    expect(await where(imageId)).toEqual(['library\\新类目录\\cat-pref.jpg', 'pics\\cat-pref.jpg'])
+
+    expect(await undoTransfer(moved.batchId)).toMatchObject({ done: 1, failed: 0 })
+    expect(existsSync(join(newCatDir, 'cat-pref.jpg'))).toBe(false)
+    expect(readFileSync(oldCatFile, 'utf8')).toBe('CAT-PREF')
+    expect(await where(imageId)).toEqual(['library\\旧类目录\\cat-pref.jpg', 'pics\\cat-pref.jpg'])
+
+    // 源目录视图下执行更换类目录也必须跨视图找到 CATEGORY 副本，不能误移源目录原图
+    const movedFromSourceView = await moveImages(
+      { view: 'source', sourceId: 1, sort: 'new' },
+      [imageId],
+      newCatDir,
+      { preferCategorySource: true }
+    )
+    expect(movedFromSourceView).toMatchObject({ done: 1, skipped: 0, failed: 0 })
+    expect(existsSync(srcFile)).toBe(true)
+    expect(existsSync(oldCatFile)).toBe(false)
+    expect(await where(imageId)).toEqual(['library\\新类目录\\cat-pref.jpg', 'pics\\cat-pref.jpg'])
+    expect(await undoTransfer(movedFromSourceView.batchId)).toMatchObject({ done: 1, failed: 0 })
+  })
+
+  it('allowDuplicateInDir 为 true 时允许同目录连续粘贴生成 -副本、-副本2 并支持撤销', async () => {
+    const cPath = join(source, 'c.jpg')
+    writeFileSync(cPath, 'DUP-C')
+    const { pg } = getDatabase()
+    const imgRes = await pg.query<{ id: number }>(
+      `INSERT INTO image (content_hash, format, byte_size) VALUES ($1, 'JPG', 5) RETURNING id`,
+      [hashBuffer(Buffer.from('DUP-C'))]
+    )
+    const imageId = imgRes.rows[0].id
+    await pg.query(`INSERT INTO image_file (image_id, root_id, rel_path, mtime) VALUES ($1, 1, 'c.jpg', now())`, [imageId])
+
+    const first = await copyImages(ALL, [imageId], [source], { allowDuplicateInDir: true })
+    expect(first).toMatchObject({ done: 1, skipped: 0, failed: 0 })
+    const second = await copyImages(ALL, [imageId], [source], { allowDuplicateInDir: true })
+    expect(second).toMatchObject({ done: 1, skipped: 0, failed: 0 })
+
+    expect(readFileSync(join(source, 'c-副本.jpg'), 'utf8')).toBe('DUP-C')
+    expect(readFileSync(join(source, 'c-副本2.jpg'), 'utf8')).toBe('DUP-C')
+    expect(await where(imageId)).toEqual(['pics\\c-副本.jpg', 'pics\\c-副本2.jpg', 'pics\\c.jpg'])
+
+    expect(await undoTransfer(second.batchId)).toMatchObject({ done: 1, failed: 0 })
+    expect(await undoTransfer(first.batchId)).toMatchObject({ done: 1, failed: 0 })
+    expect(existsSync(join(source, 'c-副本.jpg'))).toBe(false)
+    expect(existsSync(join(source, 'c-副本2.jpg'))).toBe(false)
+    expect(await where(imageId)).toEqual(['pics\\c.jpg'])
+  })
+
   it.skipIf(!otherVolume)('实际跨卷移动和撤销保留原有同名文件', async () => {
     const output = mkdtempSync(join(otherVolume!, 'ltm-transfer-'))
     const original = join(source, 'sub', 'b.jpg')
@@ -262,7 +341,7 @@ describe('文件操作：移动和复制', () => {
       writeFileSync(join(output, 'b.jpg'), '要保留的文件')
       const moved = await moveImages(ALL, [3], output)
       expect(moved).toMatchObject({ done: 1, failed: 0 })
-      expect(readFileSync(join(output, 'b (2).jpg'), 'utf8')).toBe('OTHER')
+      expect(readFileSync(join(output, 'b-副本.jpg'), 'utf8')).toBe('OTHER')
       expect(existsSync(original)).toBe(false)
       expect(await undoTransfer(moved.batchId)).toMatchObject({ done: 1, failed: 0 })
       expect(readFileSync(original, 'utf8')).toBe('OTHER')

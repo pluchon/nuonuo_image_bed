@@ -159,6 +159,59 @@
     padding: 0;
   }
 
+  &__tag-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    margin: 2px 2px 6px;
+    padding: 0 6px;
+    box-sizing: border-box;
+    border-top: 1px solid var(--look-edge);
+    border-bottom: 1px solid var(--look-edge);
+    color: var(--c-i-7F7494);
+    transition: color 0.15s, border-color 0.15s;
+
+    svg {
+      flex: none;
+    }
+
+    &:focus-within {
+      color: var(--a);
+    }
+  }
+
+  &__tag-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--c-i-3B3047);
+  }
+
+  &__tag-clear {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--c-i-7F7494);
+    font-size: 10px;
+    line-height: 16px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+
+    &:hover {
+      background: var(--a06);
+      color: var(--c-i-3B3047);
+    }
+  }
+
   &__full {
     color: var(--c-i-A23D62) !important;
   }

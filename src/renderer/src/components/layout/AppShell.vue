@@ -12,9 +12,9 @@
     <ConfirmDialog
       :open="!!folders.danger"
       :title="dangerTitle"
-      :ok-label="folders.danger?.ref.kind === 'source' ? '移除' : '删除'"
-      :no-label="folders.danger?.ref.kind === 'source' ? '先不移除' : '先不删'"
-      :icon="folders.danger?.ref.kind === 'source' ? 'M5 12h14' : undefined"
+      :ok-label="dangerOkLabel"
+      :no-label="dangerNoLabel"
+      :icon="dangerIcon"
       :busy="folders.busy"
       @ok="folders.confirmDanger()"
       @cancel="folders.cancelDanger()"

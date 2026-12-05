@@ -13,7 +13,11 @@ import {
   type AddTagDTO,
   type AddTagResultVO,
   type ApiResponse,
+  type ArchivedCleanupResultVO,
+  type ArchivedCleanupScopeDTO,
+  type ArchivedSourceSummaryVO,
   type CategoryProposalVO,
+  type CopyImagesOptionsDTO,
   type AiPolicyVO,
   type AiUsageStatsVO,
   type AiCompactResult,
@@ -29,6 +33,7 @@ import {
   type ImageTagVO,
   type LibraryOverviewVO,
   type LibraryRootVO,
+  type MoveImagesOptionsDTO,
   type ScanStateVO,
   type TagCatalogVO,
   type TagCategoryVO,
@@ -121,11 +126,23 @@ const api = {
     deleteFiles: (fileIds: number[]): Promise<ApiResponse<DeleteResultVO>> =>
       ipcRenderer.invoke(IpcChannel.fileDeleteFiles, fileIds),
     undoDelete: (batchId: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.fileUndoDelete, batchId),
+    cleanupArchivedSummary: (scope: ArchivedCleanupScopeDTO): Promise<ApiResponse<ArchivedSourceSummaryVO>> =>
+      ipcRenderer.invoke(IpcChannel.fileCleanupArchivedSummary, scope),
+    cleanupArchivedSources: (scope: ArchivedCleanupScopeDTO): Promise<ApiResponse<ArchivedCleanupResultVO>> =>
+      ipcRenderer.invoke(IpcChannel.fileCleanupArchivedSources, scope),
     transferRoots: (): Promise<ApiResponse<TransferRootsVO>> => ipcRenderer.invoke(IpcChannel.fileTransferRoots),
-    move: (query: GalleryQueryDTO, imageIds: number[], target: string): Promise<ApiResponse<TransferResultVO>> =>
-      ipcRenderer.invoke(IpcChannel.fileMove, query, imageIds, target),
-    copy: (query: GalleryQueryDTO, imageIds: number[], targets: string[]): Promise<ApiResponse<TransferResultVO>> =>
-      ipcRenderer.invoke(IpcChannel.fileCopy, query, imageIds, targets),
+    move: (
+      query: GalleryQueryDTO,
+      imageIds: number[],
+      target: string,
+      options?: MoveImagesOptionsDTO
+    ): Promise<ApiResponse<TransferResultVO>> => ipcRenderer.invoke(IpcChannel.fileMove, query, imageIds, target, options),
+    copy: (
+      query: GalleryQueryDTO,
+      imageIds: number[],
+      targets: string[],
+      options?: CopyImagesOptionsDTO
+    ): Promise<ApiResponse<TransferResultVO>> => ipcRenderer.invoke(IpcChannel.fileCopy, query, imageIds, targets, options),
     undoTransfer: (batchId: number): Promise<ApiResponse<TransferResultVO>> => ipcRenderer.invoke(IpcChannel.fileUndoTransfer, batchId),
     // 订阅文件操作执行完的通知，返回取消订阅的函数
     onDone: (listener: (result: FileOpDoneVO) => void): (() => void) => {

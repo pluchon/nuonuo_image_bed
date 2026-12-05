@@ -89,14 +89,56 @@
 
       <TagEditor :tags="detail.tags" :image-id="detail.imageId" />
 
-      <div v-if="location" class="detail-panel__block">
-        <span class="detail-panel__label">图片源路径</span>
-        <div class="detail-panel__path">
-          <button class="detail-panel__open" type="button" aria-label="打开源目录" :disabled="location.offline" @click="onShowInFolder">
+      <div v-if="detail.locations.length > 0" class="detail-panel__block">
+        <div class="detail-panel__row-head">
+          <span class="detail-panel__label">归属位置</span>
+          <span class="detail-panel__bookmark" :class="{ 'detail-panel__bookmark--archived': isArchived }">
+            <span class="detail-panel__bookmark-body">
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z" /></svg>
+              <span>{{ isArchived ? '已归档' : '未归档' }}</span>
+            </span>
+            <svg class="detail-panel__bookmark-tail" width="7" height="20" viewBox="0 0 7 20" fill="none" aria-hidden="true">
+              <path d="M0 0.5 H6.5 L2.2 10 L6.5 19.5 H0" stroke-width="1" stroke-linejoin="round" />
+            </svg>
+          </span>
+        </div>
+        <div v-for="loc in primaryLocations" :key="loc.fileId" class="detail-panel__path">
+          <button
+            class="detail-panel__open"
+            type="button"
+            :aria-label="isArchived ? '打开类目录位置' : '打开源目录'"
+            :disabled="loc.offline"
+            @click="onShowLocation(loc.fileId)"
+          >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1.5" /><path d="M3 7v10a2 2 0 0 0 2 2h12.5l3-8H7.5L5 17" /></svg>
           </button>
-          <span class="detail-panel__path-text">{{ location.path }}</span>
+          <span class="detail-panel__loc-kind" :class="{ 'detail-panel__loc-kind--cat': isArchived }">{{ isArchived ? '类目录' : '源目录' }}</span>
+          <span class="detail-panel__path-text">{{ isArchived ? (loc.relPath || loc.path) : loc.path }}</span>
         </div>
+        <template v-if="isArchived && sourceLocations.length > 0">
+          <div v-for="src in sourceLocations" :key="src.fileId" class="detail-panel__path detail-panel__path--copy">
+            <button
+              class="detail-panel__open"
+              type="button"
+              aria-label="打开源目录副本"
+              :disabled="src.offline"
+              @click="onShowLocation(src.fileId)"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1.5" /><path d="M3 7v10a2 2 0 0 0 2 2h12.5l3-8H7.5L5 17" /></svg>
+            </button>
+            <span class="detail-panel__loc-kind">源副本</span>
+            <span class="detail-panel__path-text">{{ src.path }}</span>
+            <button
+              class="detail-panel__path-del"
+              type="button"
+              aria-label="清理源目录副本"
+              :disabled="!hasHealthyCategory || src.offline || src.missing || cleanupBusy"
+              @click="cleanSourceCopy(src.fileId)"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+            </button>
+          </div>
+        </template>
       </div>
 
       <div class="detail-panel__r18" :class="{ 'detail-panel__r18--on': detail.isR18 }">
@@ -114,26 +156,16 @@
       </div>
 
       <div class="detail-panel__row-head detail-panel__ai-row">
-        <span class="detail-panel__label">AI</span>
-        <button class="detail-panel__ask" type="button" @click="askNono">问诺诺</button>
-      </div>
-
-      <div class="detail-panel__row-head detail-panel__reorg-row">
-        <span class="detail-panel__label">重新整理</span>
+        <span class="detail-panel__label">诺诺AI</span>
         <div class="detail-panel__ai-acts">
+          <button class="detail-panel__ai-btn detail-panel__ai-btn--main" type="button" @click="askNono">问一问</button>
+          <span class="detail-panel__ai-sep" aria-hidden="true" />
           <button
             class="detail-panel__ai-btn"
             type="button"
-            :disabled="singleBusy"
-            @click="resetSingle"
-          >回归源目录</button>
-          <span class="detail-panel__ai-sep" aria-hidden="true" />
-          <button
-            class="detail-panel__ai-btn detail-panel__ai-btn--main"
-            type="button"
             :disabled="singleBusy || detail.isR18 || look.isActive(detail.imageId)"
             @click="relookSingle"
-          >诺诺重新看</button>
+          >再看看</button>
         </div>
       </div>
 
@@ -141,8 +173,13 @@
 
       <div class="detail-panel__foot">
         <div class="detail-panel__acts">
-          <button class="detail-panel__act" type="button" :disabled="!canTransfer" @click="transfer.open('copy')">复制到…</button>
-          <button class="detail-panel__act detail-panel__act--main" type="button" :disabled="!canTransfer" @click="transfer.open('move')">移动到…</button>
+          <button class="detail-panel__act" type="button" :disabled="!canTransfer" @click="onCopyImage">复制图片</button>
+          <button
+            class="detail-panel__act detail-panel__act--main"
+            type="button"
+            :disabled="!canTransfer"
+            @click="onPrimaryArchive"
+          >{{ isArchived ? '更换类目录…' : '归入类目录…' }}</button>
         </div>
         <div v-if="importText" class="detail-panel__imported">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--a)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-label="导入时间"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 3" /></svg>

@@ -297,15 +297,20 @@
 
   &__acts {
     display: flex;
+    align-items: center;
     gap: 8px;
   }
 
-  &__act { @include transfer-action; }
+  &__act {
+    @include transfer-action;
+    padding: 0 10px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
 
-  &__ai-row,
-  &__reorg-row {
+  &__ai-row {
     flex: none;
-    gap: 8px;
+    gap: 6px;
 
     .detail-panel__label {
       font-size: 12.5px;
@@ -314,16 +319,12 @@
     }
   }
 
-  &__reorg-row {
-    padding-top: 8px;
-    border-top: 1px dashed var(--look-edge);
-  }
-
   &__ai-acts {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 4px;
+    flex-wrap: wrap;
+    gap: 2px;
     min-width: 0;
   }
 
@@ -334,16 +335,15 @@
     background: var(--look-edge);
   }
 
-  &__ask,
   &__ai-btn {
     flex: none;
     height: 24px;
-    padding: 0 7px;
+    padding: 0 5px;
     border: none;
     border-radius: 6px;
     background: transparent;
     font: inherit;
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 600;
     line-height: 1;
     color: var(--c-i-3B3047);
@@ -362,11 +362,10 @@
       opacity: 0.4;
       cursor: default;
     }
-  }
 
-  &__ask,
-  &__ai-btn--main {
-    color: var(--a-ink);
+    &--main {
+      color: var(--a-ink);
+    }
   }
 
   &__imported {
@@ -522,6 +521,74 @@
     font-variant-numeric: tabular-nums;
   }
 
+  &__bookmark {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    flex: none;
+    color: var(--c-i-7F7494);
+
+    &--archived {
+      color: var(--a-ink);
+
+      .detail-panel__bookmark-body {
+        border-color: var(--a-line);
+        background: var(--a06);
+        font-weight: 700;
+      }
+
+      .detail-panel__bookmark-tail path {
+        fill: var(--a06);
+        stroke: var(--a-line);
+      }
+    }
+  }
+
+  &__bookmark-body {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    box-sizing: border-box;
+    padding: 0 4px 0 6px;
+    border: 1px solid var(--look-edge);
+    border-right: none;
+    border-radius: 4px 0 0 4px;
+    background: transparent;
+    background-clip: padding-box;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  &__bookmark-tail {
+    display: block;
+    flex: none;
+    overflow: visible;
+
+    path {
+      fill: transparent;
+      stroke: var(--look-edge);
+    }
+  }
+
+  &__loc-kind {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--a06);
+    color: var(--c-i-7F7494);
+    font-size: 10.5px;
+    font-weight: 700;
+    white-space: nowrap;
+
+    &--cat {
+      background: var(--a08);
+      color: var(--a-ink);
+    }
+  }
+
   &__path {
     min-width: 0;
     display: flex;
@@ -533,6 +600,38 @@
     border-radius: 10px;
     background: var(--look-field-bg);
     border: 1px solid var(--look-edge);
+
+    &--copy {
+      padding-right: 4px;
+    }
+  }
+
+  &__path-del {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--c-i-7F7494);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition:
+      background 0.15s,
+      color 0.15s;
+
+    &:hover:not(:disabled) {
+      background: var(--c-b-FCE7EE);
+      color: var(--c-i-A23D62);
+    }
+
+    &:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
   }
 
   // 路径太长时省略开头，保留文件名

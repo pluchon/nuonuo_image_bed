@@ -91,10 +91,34 @@ describe('网格数据', () => {
     expect(pending?.thumb).toBe('PENDING')
   })
 
-  it('详情：所有位置的完整路径', async () => {
+  it('详情：所有位置的完整路径与目录元数据', async () => {
     const d = await getImageDetail(1)
     expect(d).toMatchObject({ name: 'a10.jpg', width: 100, height: 50, format: 'JPG' })
-    expect(d.locations.map((l) => l.path)).toEqual([join(source, 'a10.jpg'), join(source, 'sub', 'a10-copy.jpg')])
+    expect(d.locations).toMatchObject([
+      {
+        fileId: 1,
+        rootKind: 'SOURCE',
+        rootName: 'pics',
+        relPath: 'a10.jpg',
+        path: join(source, 'a10.jpg'),
+        missing: false,
+        offline: false
+      },
+      {
+        fileId: 2,
+        rootKind: 'SOURCE',
+        rootName: 'pics',
+        relPath: 'sub\\a10-copy.jpg',
+        path: join(source, 'sub', 'a10-copy.jpg'),
+        missing: false,
+        offline: false
+      }
+    ])
+    const catDetail = await getImageDetail(4)
+    expect(catDetail.locations).toMatchObject([
+      { rootKind: 'CATEGORY', rootName: '类目录', relPath: '猫猫\\d.gif', path: join(library, '猫猫', 'd.gif') },
+      { rootKind: 'CATEGORY', rootName: '类目录', relPath: '猫猫\\小猫\\d.gif', path: join(library, '猫猫', '小猫', 'd.gif') }
+    ])
     await expect(getImageDetail(5)).rejects.toThrow('不在图库')
   })
 })

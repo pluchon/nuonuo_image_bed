@@ -20,6 +20,7 @@ import { useScanStore } from '@/stores/scan'
 import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
 import { useViewStore } from '@/stores/view'
+import { formatBytes } from '@/utils/format'
 import FolderMenu from './FolderMenu.vue'
 import SideNav from './SideNav.vue'
 import StatusFooter from './StatusFooter.vue'
@@ -66,13 +67,43 @@ export default defineComponent({
     })
     onBeforeUnmount(offSuggested)
 
-    // 删除类目录 / 从图库移除源目录的确认标题（照原型）
+    // 删除类目录 / 从图库移除源目录 / 清理已归档源图的确认弹窗文案
     const dangerTitle = computed(() => {
       const d = folders.danger
       if (!d) {
         return ''
       }
+      if (d.kind === 'cleanup-archived') {
+        return `清理「${d.label}」里 ${d.summary.files} 份已归档源图（约 ${formatBytes(d.summary.reclaimableBytes)}）？`
+      }
       return d.ref.kind === 'source' ? `从图库移除「${d.label}」？` : `删除类目录「${d.label}」？`
+    })
+    const dangerOkLabel = computed(() => {
+      const d = folders.danger
+      if (!d) {
+        return '删除'
+      }
+      if (d.kind === 'cleanup-archived') {
+        return '移入回收站'
+      }
+      return d.ref.kind === 'source' ? '移除' : '删除'
+    })
+    const dangerNoLabel = computed(() => {
+      const d = folders.danger
+      if (!d) {
+        return '先不删'
+      }
+      if (d.kind === 'cleanup-archived') {
+        return '先不清理'
+      }
+      return d.ref.kind === 'source' ? '先不移除' : '先不删'
+    })
+    const dangerIcon = computed(() => {
+      const d = folders.danger
+      if (d?.kind === 'remove-folder' && d.ref.kind === 'source') {
+        return 'M5 12h14'
+      }
+      return undefined
     })
     // 拖到源目录上松手后的确认标题
     const dropTitle = computed(() => {
@@ -158,6 +189,6 @@ export default defineComponent({
       tags.load().catch((err: unknown) => toast.show(`标签读不出来：${errText(err)}`, 'error'))
       scan.init().catch((err: unknown) => toast.show(`读不到扫描状态：${errText(err)}`, 'error'))
     })
-    return { viewStore, folders, gallery, paletteOpen, dangerTitle, dropTitle, onWindowDragOver, onWindowDrop }
+    return { viewStore, folders, gallery, paletteOpen, dangerTitle, dangerOkLabel, dangerNoLabel, dangerIcon, dropTitle, onWindowDragOver, onWindowDrop }
   }
 })

@@ -8,6 +8,7 @@ import { MAX_SELECTION, useGalleryStore } from '@/stores/gallery'
 import { useLookStore } from '@/stores/look'
 import { useToastStore } from '@/stores/toast'
 import { useSettingsStore } from '@/stores/settings'
+import { useTransferStore } from '@/stores/transfer'
 import { useViewerStore } from '@/stores/viewer'
 import { useViewStore } from '@/stores/view'
 import { useSuggestStore } from '@/stores/suggest'
@@ -289,6 +290,7 @@ export default defineComponent({
     const look = useLookStore()
     const toast = useToastStore()
     const settings = useSettingsStore()
+    const transfer = useTransferStore()
     const viewer = useViewerStore()
     const viewStore = useViewStore()
     const suggest = useSuggestStore()
@@ -538,12 +540,6 @@ export default defineComponent({
         gallery.askDelete()
         return
       }
-      // Ctrl + C：把选中的这张图复制到剪贴板
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-        e.preventDefault()
-        void gallery.copyToClipboard()
-        return
-      }
       // “AI 建议”视图快审：A 采用选中图的全部建议、X 全部不要，处理完选中移到下一张
       const key = e.key.toLowerCase()
       if (viewStore.page === 'gallery' && viewStore.view === 'ai' && !e.ctrlKey && !e.metaKey && !e.altKey && (key === 'a' || key === 'x')) {
@@ -666,6 +662,7 @@ export default defineComponent({
     return {
       gallery,
       look,
+      transfer,
       aiView,
       viewer,
       suggest,

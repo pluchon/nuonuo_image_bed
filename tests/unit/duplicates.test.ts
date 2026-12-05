@@ -35,7 +35,9 @@ vi.mock('@/api/files', () => ({
   moveImages: vi.fn(),
   copyImages: vi.fn(),
   fetchTransferRoots: vi.fn(),
-  undoTransfer: vi.fn()
+  undoTransfer: vi.fn(),
+  summarizeArchivedSources: vi.fn(),
+  cleanupArchivedSources: vi.fn()
 }))
 
 vi.mock('@/api/edit', () => ({

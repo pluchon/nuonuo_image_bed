@@ -71,7 +71,9 @@ vi.mock('@/api/files', () => ({
   copyImages: vi.fn(),
   fetchTransferRoots: vi.fn(),
   undoTransfer: vi.fn(),
-  startNativeDrag: vi.fn()
+  startNativeDrag: vi.fn(),
+  summarizeArchivedSources: vi.fn(),
+  cleanupArchivedSources: vi.fn()
 }))
 
 vi.mock('@/api/library', () => ({
@@ -223,7 +225,17 @@ function makeDetail(item: GalleryItemVO): ImageDetailVO {
     exif: null,
     displayName: null,
     tags: [{ id: 1, name: '风景', categoryId: 1 }],
-    locations: [{ fileId: item.fileId, path: `D:\\pics\\${item.name}`, missing: false, offline: false }]
+    locations: [
+      {
+        fileId: item.fileId,
+        rootKind: 'SOURCE',
+        rootName: 'pics',
+        relPath: item.name,
+        path: `D:\\pics\\${item.name}`,
+        missing: false,
+        offline: false
+      }
+    ]
   }
 }
 

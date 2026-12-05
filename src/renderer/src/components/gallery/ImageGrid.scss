@@ -233,6 +233,16 @@
     }
   }
 
+  // 剪切待粘贴态：轻柔半透明虚化
+  &--cut {
+    opacity: 0.48;
+    transition:
+      opacity 0.15s ease,
+      transform 0.25s cubic-bezier(0.2, 0.8, 0.3, 1.2),
+      box-shadow 0.25s ease,
+      background-color 0.25s ease;
+  }
+
   // 多选时所有图都显示勾选圈
   &--multi .tile__chk {
     opacity: 1;

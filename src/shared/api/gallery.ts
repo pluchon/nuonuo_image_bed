@@ -32,6 +32,8 @@ export const GALLERY_IPC_CHANNELS = {
   fileDelete: 'file:delete',
   fileDeleteFiles: 'file:deleteFiles',
   fileUndoDelete: 'file:undoDelete',
+  fileCleanupArchivedSummary: 'file:cleanupArchivedSummary',
+  fileCleanupArchivedSources: 'file:cleanupArchivedSources',
   fileTransferRoots: 'file:transferRoots',
   fileMove: 'file:move',
   fileCopy: 'file:copy',
@@ -299,9 +301,14 @@ export interface GalleryListVO {
   items: GalleryItemVO[]
 }
 
+export type LocationRootKind = 'SOURCE' | 'CATEGORY'
+
 // 一张图在磁盘上的一个位置
 export interface ImageLocationVO {
   fileId: number
+  rootKind: LocationRootKind
+  rootName: string
+  relPath: string
   path: string
   missing: boolean
   offline: boolean
@@ -388,6 +395,44 @@ export interface TransferResultVO {
   skipped: number
   failed: number
   error: string | null
+  cleanupBatchId?: number | null
+  cleanedSources?: number
+  protectedSources?: number
+}
+
+// 复制附加选项：归档到类目录后自动清理已归档源图 / 允许同目录粘贴生成副本
+export interface CopyImagesOptionsDTO {
+  cleanupArchivedSource?: boolean
+  allowDuplicateInDir?: boolean
+}
+
+// 移动附加选项：优先从类目录副本中挑选移动源（更换类目录时避免误移外部源图）
+export interface MoveImagesOptionsDTO {
+  preferCategorySource?: boolean
+}
+
+// 已归档源图清理范围
+export type ArchivedCleanupScopeDTO =
+  | { kind: 'all' }
+  | { kind: 'source'; rootId: number; sub?: string }
+  | { kind: 'images'; imageIds: number[] }
+  | { kind: 'files'; fileIds: number[] }
+
+// 可清理已归档源图汇总
+export interface ArchivedSourceSummaryVO {
+  files: number
+  images: number
+  reclaimableBytes: number
+  skippedOffline: number
+}
+
+// 清理已归档源图结果
+export interface ArchivedCleanupResultVO {
+  batchId: number | null
+  files: number
+  images: number
+  skipped: number
+  protectedUnverified: number
 }
 
 // 一批文件操作执行完：成功几步、失败几步、第一个失败原因

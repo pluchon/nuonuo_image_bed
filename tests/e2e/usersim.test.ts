@@ -62,12 +62,10 @@ async function toastGone(page: Page): Promise<void> {
 }
 
 describe('模拟用户全流程', () => {
-  it('导入、浏览、编辑、筛选、面板动画、大图、复制移动（含图库外）、目录、标签、设置都走一遍，没有报错', async () => {
+  it('导入、浏览、编辑、筛选、面板动画、大图、快捷键复制剪切粘贴、目录、标签、设置都走一遍，没有报错', async () => {
     const dirs = freshCase('usersim')
     const source = join(dirs.root, 'pics')
-    const outside = join(dirs.root, 'outside')
     mkdirSync(join(source, 'trip'), { recursive: true })
-    mkdirSync(outside, { recursive: true })
     mkdirSync(dirs.library, { recursive: true })
     const sizes: Array<[number, number]> = [
       [1600, 900],
@@ -84,6 +82,10 @@ describe('模拟用户全流程', () => {
     const { app, page } = await launchApp(dirs)
     page.setDefaultTimeout(20_000)
     const errors = watchErrors(page)
+    await app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('file:copyImage')
+      ipcMain.handle('file:copyImage', () => ({ ok: true, data: null }))
+    })
     await stubShell(app)
 
     // 第一次打开：系统对话框取消什么都不发生，选好后导入并进入这个源目录
@@ -187,6 +189,7 @@ describe('模拟用户全流程', () => {
     await page.waitForFunction(() => document.querySelectorAll('.tile').length === 6)
     await page.dblclick('.tile >> nth=0')
     await page.waitForSelector('.viewer__pic')
+    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'))
     const stage = (await page.locator('.viewer__pan').boundingBox())!
     await page.mouse.move(stage.x + stage.width * 0.8, stage.y + stage.height * 0.25)
     await page.keyboard.down('Control')
@@ -199,35 +202,7 @@ describe('模拟用户全流程', () => {
     expect(Number(ty)).toBeGreaterThan(0)
     await page.keyboard.press('Escape')
 
-    // 复制到图库外：图库不变，文件导出过去
-    await toastGone(page)
-    await page.click('.tile:has-text("img-1.jpg")')
-    await stubFolderPick(app, outside)
-    await page.click('.detail-panel__act:has-text("复制到")')
-    await page.click('.transfer-dlg__pick')
-    await page.waitForSelector('.transfer-dlg__row--other.transfer-dlg__row--on')
-    await expect(page.locator('.transfer-dlg__row--other .transfer-dlg__note').textContent()).resolves.toBe('图库外')
-    await shot(page, 'usersim-transfer-other')
-    await page.click('.transfer-dlg__confirm')
-    await page.waitForSelector('.app-toast:has-text("已复制 1 张")')
-    expect(readdirSync(outside)).toEqual(['img-1.jpg'])
-    await expect(page.locator('.tile').count()).resolves.toBe(6)
-
-    // 移动到图库外：这张离开图库；撤销后回来
-    await toastGone(page)
-    await page.click('.tile:has-text("img-2.jpg")')
-    await page.click('.detail-panel__act:has-text("移动到")')
-    await page.click('.transfer-dlg__pick')
-    await page.click('.transfer-dlg__confirm')
-    await page.waitForSelector('.app-toast:has-text("移出图库")')
-    await page.waitForFunction(() => document.querySelectorAll('.tile').length === 5)
-    expect(existsSync(join(outside, 'img-2.jpg'))).toBe(true)
-    await page.click('.app-toast button:has-text("撤销")')
-    await page.waitForFunction(() => document.querySelectorAll('.tile').length === 6)
-    expect(existsSync(join(source, 'img-2.jpg'))).toBe(true)
-    expect(readdirSync(outside)).toEqual(['img-1.jpg'])
-
-    // 目录：新建类目录、改名、右键菜单打开、把图拖进源目录子文件夹（复制）
+    // 目录：新建类目录、改名、右键菜单打开、快捷键复制剪切粘贴、把图拖进源目录子文件夹（复制）
     await toastGone(page)
     await page.click('.side-nav__card[aria-label="类目录"] .side-nav__add')
     await page.fill('.side-nav__edit-input', '收藏')
@@ -236,6 +211,35 @@ describe('模拟用户全流程', () => {
     await nav(page, '收藏').click({ button: 'right' })
     await page.click('.folder-menu__item:has-text("打开所在文件夹")')
     await expect.poll(async () => (await opened(app)).length).toBe(2)
+
+    await nav(page, 'pics').click()
+    await page.waitForFunction(() => document.querySelectorAll('.tile').length === 6)
+    await page.click('.tile:has-text("img-1.jpg")')
+    await page.keyboard.press('Control+c')
+    await page.waitForSelector('.app-toast:has-text("已复制图片")')
+    await nav(page, '收藏').click()
+    await page.waitForSelector('.gallery__empty')
+    await page.keyboard.press('Control+v')
+    await page.waitForSelector('.app-toast:has-text("已复制 1 张到「收藏」")')
+    expect(existsSync(join(dirs.library, '收藏', 'img-1.jpg'))).toBe(true)
+    await page.click('.app-toast button:has-text("撤销")')
+    await expect.poll(() => existsSync(join(dirs.library, '收藏', 'img-1.jpg'))).toBe(false)
+
+    await toastGone(page)
+    await nav(page, 'pics').click()
+    await page.waitForFunction(() => document.querySelectorAll('.tile').length === 6)
+    await page.click('.tile:has-text("img-2.jpg")')
+    await page.keyboard.press('Control+x')
+    await page.waitForSelector('.app-toast:has-text("已剪切图片")')
+    await nav(page, '收藏').click()
+    await page.waitForSelector('.gallery__empty')
+    await page.keyboard.press('Control+v')
+    await page.waitForSelector('.app-toast:has-text("已移动 1 张到「收藏」")')
+    expect(existsSync(join(dirs.library, '收藏', 'img-2.jpg'))).toBe(true)
+    await page.click('.app-toast button:has-text("撤销")')
+    await expect.poll(() => existsSync(join(source, 'img-2.jpg'))).toBe(true)
+    await expect.poll(() => existsSync(join(dirs.library, '收藏', 'img-2.jpg'))).toBe(false)
+
     await nav(page, 'pics').click()
     await page.locator('.side-nav__row').filter({ has: nav(page, 'pics') }).locator('.side-nav__caret').click()
     await page.waitForSelector('.side-nav__label:text-is("trip")')

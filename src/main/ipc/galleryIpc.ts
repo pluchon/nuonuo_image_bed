@@ -1,10 +1,22 @@
-import { IpcChannel, type AddTagDTO, type CreateTagDTO, type DuplicateFindOptionsDTO, type FolderRefDTO, type GalleryQueryDTO, type SaveTagDTO } from '@shared/api'
+import {
+  IpcChannel,
+  type AddTagDTO,
+  type ArchivedCleanupScopeDTO,
+  type CopyImagesOptionsDTO,
+  type CreateTagDTO,
+  type DuplicateFindOptionsDTO,
+  type FolderRefDTO,
+  type GalleryQueryDTO,
+  type MoveImagesOptionsDTO,
+  type SaveTagDTO
+} from '@shared/api'
 import { BizError } from '../common/bizError'
 import type { DataPaths } from '../config/paths'
 import { deleteImageFiles, deleteImages, undoDelete } from '../services/fileOps/fileOpsService'
 import { findDuplicates, invalidateDuplicateCache, pruneDuplicateCache } from '../services/duplicateService'
 import { createFolder, deleteCategoryFolder, removeSource, renameCategoryFolder } from '../services/fileOps/folderOpsService'
 import { startNativeDrag } from '../services/fileOps/nativeDragService'
+import { cleanupArchivedSources, summarizeArchivedSources } from '../services/fileOps/sourceCleanupService'
 import { copyImages, moveImages, undoTransfer } from '../services/fileOps/transferService'
 import { dirChildren, listFolders, openFolder, transferRoots } from '../services/folderService'
 import {
@@ -161,18 +173,40 @@ export function registerGalleryIpc(paths: DataPaths): void {
     await undoDelete(batchId)
     invalidateDuplicateCache()
   })
+  handle(IpcChannel.fileCleanupArchivedSummary, async (_event, scope: ArchivedCleanupScopeDTO) => {
+    requireDatabase()
+    return summarizeArchivedSources(scope)
+  })
+  handle(IpcChannel.fileCleanupArchivedSources, async (_event, scope: ArchivedCleanupScopeDTO) => {
+    requireDatabase()
+    const result = await cleanupArchivedSources(scope)
+    if (result.files > 0) {
+      invalidateDuplicateCache()
+    }
+    return result
+  })
   handle(IpcChannel.fileTransferRoots, async () => {
     requireDatabase()
     return transferRoots(paths.categoryHomeOverride)
   })
-  handle(IpcChannel.fileMove, async (_event, query: GalleryQueryDTO, imageIds: number[], target: string) => {
-    requireDatabase()
-    return moveImages(query, imageIds, target)
-  })
-  handle(IpcChannel.fileCopy, async (_event, query: GalleryQueryDTO, imageIds: number[], targets: string[]) => {
-    requireDatabase()
-    return copyImages(query, imageIds, targets)
-  })
+  handle(
+    IpcChannel.fileMove,
+    async (_event, query: GalleryQueryDTO, imageIds: number[], target: string, options?: MoveImagesOptionsDTO) => {
+      requireDatabase()
+      return moveImages(query, imageIds, target, options)
+    }
+  )
+  handle(
+    IpcChannel.fileCopy,
+    async (_event, query: GalleryQueryDTO, imageIds: number[], targets: string[], options?: CopyImagesOptionsDTO) => {
+      requireDatabase()
+      const result = await copyImages(query, imageIds, targets, options)
+      if (result.cleanedSources && result.cleanedSources > 0) {
+        invalidateDuplicateCache()
+      }
+      return result
+    }
+  )
   handle(IpcChannel.fileUndoTransfer, async (_event, batchId: number) => {
     requireDatabase()
     return undoTransfer(batchId)

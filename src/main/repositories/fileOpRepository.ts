@@ -11,6 +11,16 @@ export type FileOpEntity = typeof fileOp.$inferSelect
 type Tx = Parameters<Parameters<AppDatabase['transaction']>[0]>[0]
 type Db = AppDatabase | Tx
 
+const DB_CHUNK = 500
+
+function chunked<T>(items: readonly T[]): T[][] {
+  const chunks: T[][] = []
+  for (let i = 0; i < items.length; i += DB_CHUNK) {
+    chunks.push(items.slice(i, i + DB_CHUNK))
+  }
+  return chunks
+}
+
 // 一步要写进日志的文件操作
 export interface PlannedOp {
   opType: FileOpEntity['opType']
@@ -24,7 +34,10 @@ export interface PlannedOp {
 // 新建一个批次和它的每一步（先写库，再动文件）
 export async function insertBatch(dbx: Db, summary: string, ops: PlannedOp[]): Promise<number> {
   const [batch] = await dbx.insert(fileOpBatch).values({ origin: 'USER', summary, status: 'PLANNED' }).returning({ id: fileOpBatch.id })
-  await dbx.insert(fileOp).values(ops.map((op, i) => ({ ...op, batchId: batch.id, seq: i + 1 })))
+  const rows = ops.map((op, i) => ({ ...op, batchId: batch.id, seq: i + 1 }))
+  for (const part of chunked(rows)) {
+    await dbx.insert(fileOp).values(part)
+  }
   return batch.id
 }
 
@@ -79,15 +92,15 @@ export async function revertPendingOps(dbx: Db, batchId: number): Promise<void> 
 
 // 文件记录先在库里藏起来（删除的撤销窗口内）
 export async function hideImageFiles(dbx: Db, ids: number[]): Promise<void> {
-  if (ids.length > 0) {
-    await dbx.update(imageFile).set({ status: 'DELETED' }).where(inArray(imageFile.id, ids))
+  for (const part of chunked(ids)) {
+    await dbx.update(imageFile).set({ status: 'DELETED' }).where(inArray(imageFile.id, part))
   }
 }
 
 // 撤销或删不掉时把文件记录恢复成某个状态
 export async function restoreImageFiles(dbx: Db, ids: number[], status: 'NORMAL' | 'MISSING'): Promise<void> {
-  if (ids.length > 0) {
-    await dbx.update(imageFile).set({ status }).where(inArray(imageFile.id, ids))
+  for (const part of chunked(ids)) {
+    await dbx.update(imageFile).set({ status }).where(inArray(imageFile.id, part))
   }
 }
 
