@@ -1,5 +1,10 @@
 appId: com.pluchon.nuonuo-tool-center
 electronDist: node_modules/electron/dist
+electronLanguages:
+  - zh-CN
+  - zh-TW
+  - en-US
+compression: maximum
 directories:
   output: dist
 files:
@@ -8,8 +13,15 @@ files:
   - resources/icon.*
   - LICENSE
   - '!**/*.map'
+  - '!node_modules/**/*.d.ts'
+  - '!node_modules/**/{test,tests,__tests__,docs,example,examples}/**'
+  - '!node_modules/**/README*'
+  - '!node_modules/@img/sharp-wasm32/**'
+  - '!node_modules/@electric-sql/pglite/dist/*.tar.gz'
   - '!node_modules/onnxruntime-node/bin/**/{darwin,linux}/**'
   - '!node_modules/onnxruntime-node/bin/**/win32/arm64/**'
+  - '!node_modules/onnxruntime-node/bin/**/win32/x64/DirectML.dll'
+  - '!node_modules/onnxruntime-node/bin/**/win32/x64/dxcompiler.dll'
 # 数据库和本地分级工作进程按文件路径加载 WASM、扩展和原生库。
 asar: false
 npmRebuild: false

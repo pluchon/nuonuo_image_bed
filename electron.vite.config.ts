@@ -2,7 +2,7 @@ import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import vue from '@vitejs/plugin-vue'
 
-// 主进程依赖全部外部化（原生模块、wasm 资源按 node_modules 原路径加载）；preload 必须输出 CJS 才能在 sandbox 下运行
+// 原生与 WASM 依赖保持外部化按 node_modules 原路径加载；纯 JS 主进程依赖内联打包并做 tree-shaking；preload 必须输出 CJS 才能在 sandbox 下运行
 export default defineConfig({
   main: {
     resolve: {
@@ -10,6 +10,9 @@ export default defineConfig({
     },
     // 本地分级跑在单独的 utilityProcess 里，媒体解码跑在 worker_threads 里，分别打独立入口
     build: {
+      externalizeDeps: {
+        exclude: ['openai', 'drizzle-orm', 'exif-reader']
+      },
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
