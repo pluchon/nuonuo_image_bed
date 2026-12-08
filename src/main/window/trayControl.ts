@@ -2,7 +2,7 @@ import { app, Menu, nativeImage, Tray, type BrowserWindow } from 'electron'
 import type { CloseAction } from '@shared/settings'
 
 // 关闭窗口时的行为：退出应用，或者藏到托盘（托盘图标点一下回来，菜单里可以真正退出）
-let closeAction: CloseAction = 'quit'
+let closeAction: CloseAction = 'tray'
 let tray: Tray | null = null
 let quitting = false
 

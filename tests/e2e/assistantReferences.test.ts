@@ -44,7 +44,7 @@ it('图库多选、重复追加、撤回和拖动结果卡片形成可独立删�
     await page.locator('.side-nav__label:text-is("全部图片")').click()
     await page.locator('.tile').first().click()
     await page.locator('.tile').nth(1).click({ modifiers: ['Control'] })
-    await page.getByRole('button', { name: '问诺诺', exact: true }).click()
+    await page.getByRole('button', { name: '问一问', exact: true }).click()
   }
   await openGallery()
   const chips = page.locator('.assistant__composer .image-references__item')

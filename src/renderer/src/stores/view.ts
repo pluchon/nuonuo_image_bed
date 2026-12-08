@@ -88,12 +88,18 @@ export const useViewStore = defineStore('view', {
     },
     // 切到某个图库视图
     show(view: Exclude<GalleryView, 'dir'>): void {
+      if (this.page === 'gallery' && this.view === view && this.dir === null) {
+        return
+      }
       this.page = 'gallery'
       this.view = view
       this.dir = null
     },
     // 切到某个目录
     showDir(dir: DirRef): void {
+      if (this.page === 'gallery' && this.view === 'dir' && sameDir(this.dir, dir)) {
+        return
+      }
       this.page = 'gallery'
       this.view = 'dir'
       this.dir = dir

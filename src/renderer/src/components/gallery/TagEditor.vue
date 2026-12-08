@@ -50,12 +50,23 @@
           :readonly="full || busy"
           :value="draft"
           @input="onInput"
-          @keydown.enter="onEnter"
-          @keydown.esc.stop="!$event.isComposing && $event.keyCode !== 229 && (draft = '')"
+          @focus="onFocus"
+          @keydown="onKeydown"
         />
         <Transition name="nn-pop">
-          <div v-if="suggestions.length > 0 && !kindOpen" class="tag-editor__pop tag-editor__pop--sugg" role="listbox" aria-label="匹配的标签">
-            <button v-for="s in suggestions" :key="s.tag.id" class="tag-editor__sugg" type="button" role="option" @click="pick(s.tag.name)">
+          <div v-if="suggOpen" ref="suggListRef" class="tag-editor__pop tag-editor__pop--sugg nn-thin" role="listbox" aria-label="匹配的标签">
+            <button
+              v-for="(s, i) in suggestions"
+              :key="s.tag.id"
+              class="tag-editor__sugg"
+              :class="{ 'tag-editor__sugg--active': i === activeIndex }"
+              type="button"
+              role="option"
+              :aria-selected="i === activeIndex"
+              :data-sugg-active="i === activeIndex ? 'true' : undefined"
+              @mouseenter="setActiveIndex(i)"
+              @click="pickSuggestion(s.tag.name)"
+            >
               <span class="tag-editor__dot" :style="{ background: colorOf(s.tag.categoryId).dot }" aria-hidden="true" />
               <span class="tag-editor__sugg-name">{{ s.tag.name }}</span>
               <span class="tag-editor__sugg-alias">{{ s.alias ? `别名 ${s.alias}` : '' }}</span>

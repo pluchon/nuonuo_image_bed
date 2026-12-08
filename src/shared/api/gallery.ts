@@ -43,6 +43,7 @@ export const GALLERY_IPC_CHANNELS = {
   folderRename: 'folder:rename',
   folderDelete: 'folder:delete',
   folderOpen: 'folder:open',
+  folderCategoryPaths: 'folder:categoryPaths',
   sourceRemove: 'source:remove',
   fileCopyImage: 'file:copyImage',
   fileStartDrag: 'file:startDrag'
@@ -293,7 +294,7 @@ export interface GalleryItemVO {
   // 主色调（前 1–3 个色桶）
   dominantColors?: ColorBucket[]
   // 只在“AI 建议”视图里：建议放进的类目录（没有这类建议时为空）
-  aiDir?: { name: string; isNew: boolean } | null
+  aiDir?: { name: string; isNew: boolean; missing?: boolean } | null
 }
 
 // 网格数据：已经按条件过滤、按排序排好

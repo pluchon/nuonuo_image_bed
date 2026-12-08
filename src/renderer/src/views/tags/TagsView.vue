@@ -4,7 +4,16 @@
       <div class="tags-view__bar">
         <div class="tags-view__search">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-          <input ref="searchInput" v-model="query" class="tags-view__input" aria-label="搜索标签" placeholder="搜标签名或别名" @keydown.esc.stop="clearSearch" />
+          <input
+            ref="searchInput"
+            v-model="query"
+            class="tags-view__input"
+            aria-label="搜索标签"
+            placeholder="搜标签名或别名"
+            autocomplete="off"
+            spellcheck="false"
+            @keydown.esc.stop="!$event.isComposing && $event.keyCode !== 229 && clearSearch()"
+          />
           <button v-if="query" class="tags-view__clear" type="button" aria-label="清空标签搜索" @click="clearSearch">✕</button>
         </div>
         <button class="tags-view__kinds" type="button" aria-label="管理分类" @click="kindOpen = true">

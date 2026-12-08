@@ -1,7 +1,8 @@
-import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from 'vue'
 import type { GalleryItemVO } from '@shared/api'
 import type { SortKey } from '@shared/settings'
 import { thumbUrl } from '@/api/gallery'
+import { fetchCategoryPaths } from '@/api/folders'
 import { startNativeDrag } from '@/api/files'
 import { hasInteractiveModal } from '@/components/dialogs/modal'
 import { MAX_SELECTION, useGalleryStore } from '@/stores/gallery'
@@ -28,22 +29,35 @@ import {
   type LayoutTile,
   type VirtualRowGeometry
 } from '@/utils/gridLayout'
+import {
+  areAllGroupIdsSelected,
+  getGroupSelectionState,
+  type GroupSelectionState
+} from '@/utils/gallerySelection'
 import GridScrollbar from './GridScrollbar.vue'
 import GridRow from './GridRow.vue'
+import CategoryDirPicker from './CategoryDirPicker.vue'
 
 // 按住多久再拖算系统原生拖拽（毫秒）
-export const LONG_PRESS_MS = 400
+export const LONG_PRESS_MS = 750
+// 按下多久后开始显示蓄力边框，避免普通点击闪出环形进度条
+export const CHARGE_DELAY_MS = 120
+// 蓄力边框动画时长（毫秒）
+export const CHARGE_DURATION_MS = LONG_PRESS_MS - CHARGE_DELAY_MS
+// 蓄力未就绪前移动超过该距离即判定为普通拖拽或取消长按
+export const PRESS_DRIFT_CANCEL_PX = 8
 
 // 一个月份分组（不分组时只有一组，没有标题）；“AI 建议”视图里按建议放进的类目录分组
 export interface GridGroup {
   key: string
   timeline: boolean
+  collapsed: boolean
   label: string
   ids: number[]
   rows: VirtualRowGeometry[]
   canvasHeightPx: number
-  // 只在“AI 建议”视图：目标类目录（null 是没有这类建议的那组）、目录还不存在
-  aiDir?: { name: string | null; isNew: boolean }
+  // 只在“AI 建议”视图：目标类目录（null 是没有这类建议的那组）、目录还不存在或已失效
+  aiDir?: { name: string | null; isNew: boolean; missing?: boolean }
 }
 
 export interface GridPartition {
@@ -52,7 +66,7 @@ export interface GridPartition {
   label: string
   ids: number[]
   items: LayoutInput[]
-  aiDir?: { name: string | null; isNew: boolean }
+  aiDir?: { name: string | null; isNew: boolean; missing?: boolean }
 }
 
 export interface FlatRow {
@@ -77,6 +91,12 @@ export interface FlatLayoutState {
   bounds: Array<{ start: number; end: number }>
 }
 
+export interface TransitionPreview {
+  offsets: readonly number[]
+  scrollTop: number
+  scrollHeight?: number
+}
+
 export interface GridLayoutBindings {
   items: () => GalleryItemVO[]
   sort: () => SortKey
@@ -84,6 +104,8 @@ export interface GridLayoutBindings {
   rowHeight: () => number
   aiView: () => boolean
   groupByMonth: () => boolean
+  collapsedKeys?: Ref<ReadonlySet<string>>
+  transitionPreview?: Ref<TransitionPreview | null>
   galleryWidth: Ref<number>
   gridContentWidth: Ref<number>
   viewportHeight: Ref<number>
@@ -96,12 +118,7 @@ const GRID_PAD_RIGHT = 14
 const GRID_PAD_BOTTOM = 18
 const OVERSCAN_PX = 600
 
-export function areAllGroupIdsSelected(ids: readonly number[], selectedSet: ReadonlySet<number>, multi: boolean): boolean {
-  if (!multi || ids.length === 0 || selectedSet.size < ids.length) {
-    return false
-  }
-  return ids.every((id) => selectedSet.has(id))
-}
+export { areAllGroupIdsSelected, getGroupSelectionState, type GroupSelectionState }
 
 function sameNumberArray(a: readonly number[], b: readonly number[]): boolean {
   if (a.length !== b.length) {
@@ -160,7 +177,10 @@ export function createImageGridLayout(deps: GridLayoutBindings) {
         label: byDir ? (dir?.name ?? '其他建议') : monthLabel(p.key),
         ids,
         items: layoutItems,
-        aiDir: dir === undefined ? undefined : { name: dir?.name ?? null, isNew: dir?.isNew ?? false }
+        aiDir:
+          dir === undefined
+            ? undefined
+            : { name: dir?.name ?? null, isNew: dir?.isNew ?? false, ...(dir?.missing ? { missing: true } : {}) }
       }
     })
   })
@@ -185,9 +205,13 @@ export function createImageGridLayout(deps: GridLayoutBindings) {
     }
     const contentW = deps.gridContentWidth.value > 0 ? deps.gridContentWidth.value : fullWidth
     const targetHeight = deps.rowHeight()
+    const collapsed = deps.collapsedKeys?.value
     return fluidGroups.value.map(({ fluid, ...group }) => {
+      if ((group.timeline || group.aiDir) && collapsed?.has(group.key)) {
+        return { ...group, collapsed: true, rows: [], canvasHeightPx: 0 }
+      }
       const layout = computeVirtualRows(fluid, contentW, fullWidth, targetHeight)
-      return { ...group, rows: layout.rows, canvasHeightPx: layout.canvasHeightPx }
+      return { ...group, collapsed: false, rows: layout.rows, canvasHeightPx: layout.canvasHeightPx }
     })
   })
 
@@ -253,19 +277,87 @@ export function createImageGridLayout(deps: GridLayoutBindings) {
     binarySearchVisibleRows(flatLayout.value.flat, deps.scrollTop.value, deps.viewportHeight.value, OVERSCAN_PX)
   )
 
+  const findVisibleInGroup = (
+    flat: ReadonlyArray<FlatRow>,
+    start: number,
+    end: number,
+    canvasTop: number,
+    canvasHeight: number,
+    minY: number,
+    maxY: number
+  ): { lo: number; hi: number } => {
+    if (start >= end || maxY <= minY || canvasTop + canvasHeight <= minY || canvasTop >= maxY) {
+      return { lo: start, hi: start }
+    }
+    const localMin = minY - canvasTop
+    const localMax = maxY - canvasTop
+
+    let lo = start
+    let hi = end
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (flat[mid].offsetInGroup + flat[mid].height <= localMin) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    const visStart = lo
+
+    lo = visStart
+    hi = end
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (flat[mid].offsetInGroup < localMax) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
+    }
+    return { lo: visStart, hi: lo }
+  }
+
+  // 分组独立二分查找视口行，并在折叠/展开过渡期间与预测视口求并集，避免相邻组闪烁或延迟挂载
   const visibleRowsByGroup = computed(() => {
     const { flat, bounds } = flatLayout.value
-    const { start, end } = visibleRange.value
+    const gs = groups.value
+    const offsets = deps.canvasOffsets.value
+    const viewH = deps.viewportHeight.value
+    const curMinY = deps.scrollTop.value - OVERSCAN_PX
+    const curMaxY = deps.scrollTop.value + viewH + OVERSCAN_PX
+    const preview = deps.transitionPreview?.value ?? null
+    const preMinY = preview ? preview.scrollTop - OVERSCAN_PX : 0
+    const preMaxY = preview ? preview.scrollTop + viewH + OVERSCAN_PX : 0
+
     const result: FlatRow[][] = bounds.map(() => [])
-    if (start >= end) {
-      return result
-    }
     for (let gi = 0; gi < bounds.length; gi++) {
       const b = bounds[gi]
-      const lo = Math.max(b.start, start)
-      const hi = Math.min(b.end, end)
-      if (lo < hi) {
-        result[gi] = flat.slice(lo, hi)
+      const canvasH = gs[gi]?.canvasHeightPx ?? 0
+      const curTop = offsets[gi] ?? 0
+      const cur = findVisibleInGroup(flat, b.start, b.end, curTop, canvasH, curMinY, curMaxY)
+      if (!preview) {
+        if (cur.lo < cur.hi) {
+          result[gi] = flat.slice(cur.lo, cur.hi)
+        }
+        continue
+      }
+      const preTop = preview.offsets[gi] ?? curTop
+      const pre = findVisibleInGroup(flat, b.start, b.end, preTop, canvasH, preMinY, preMaxY)
+      const curEmpty = cur.lo >= cur.hi
+      const preEmpty = pre.lo >= pre.hi
+      if (curEmpty && preEmpty) {
+        continue
+      }
+      if (curEmpty) {
+        result[gi] = flat.slice(pre.lo, pre.hi)
+      } else if (preEmpty) {
+        result[gi] = flat.slice(cur.lo, cur.hi)
+      } else if (cur.hi >= pre.lo && pre.hi >= cur.lo) {
+        result[gi] = flat.slice(Math.min(cur.lo, pre.lo), Math.max(cur.hi, pre.hi))
+      } else if (cur.hi < pre.lo) {
+        result[gi] = [...flat.slice(cur.lo, cur.hi), ...flat.slice(pre.lo, pre.hi)]
+      } else {
+        result[gi] = [...flat.slice(pre.lo, pre.hi), ...flat.slice(cur.lo, cur.hi)]
       }
     }
     return result
@@ -284,7 +376,7 @@ export function createImageGridLayout(deps: GridLayoutBindings) {
 // 图片网格：按月分组、等高行排版、多选、键盘移动和缩放。
 export default defineComponent({
   name: 'ImageGrid',
-  components: { GridScrollbar, GridRow },
+  components: { GridScrollbar, GridRow, CategoryDirPicker },
   setup() {
     const gallery = useGalleryStore()
     const look = useLookStore()
@@ -303,13 +395,412 @@ export default defineComponent({
     const canvasOffsets = ref<number[]>([])
     const monthOffsets = ref<Array<{ top: number; label: string }>>([])
     const totalLayoutHeight = ref(0)
+    const collapsedKeys = ref<ReadonlySet<string>>(new Set())
+    const openingZeroKeys = ref<ReadonlySet<string>>(new Set())
+    const closingKeys = ref<ReadonlySet<string>>(new Set())
+    const transitionPreview = ref<TransitionPreview | null>(null)
+    const scrollbarPreviewHeight = ref<number | null>(null)
+    const retargetKey = ref<string | null>(null)
+    const retargetAnchor = ref<HTMLElement | null>(null)
+    const categoryPaths = ref<string[]>([])
+
+    interface ActiveShutter {
+      phase: 'closing' | 'opening'
+      rafId: number
+      token: number
+    }
+    const SHUTTER_CLOSE_MS = 220
+    const SHUTTER_OPEN_MS = 240
+    const PREDECODE_MAX_IMGS = 24
+    const PREDECODE_TIMEOUT_MS = 60
+    const activeShutters = new Map<string, ActiveShutter>()
+    let shutterTokenSeq = 0
+
+    const addKeyToSet = (target: typeof collapsedKeys, key: string): void => {
+      if (target.value.has(key)) return
+      const next = new Set(target.value)
+      next.add(key)
+      target.value = next
+    }
+    const removeKeyFromSet = (target: typeof collapsedKeys, key: string): void => {
+      if (!target.value.has(key)) return
+      const next = new Set(target.value)
+      next.delete(key)
+      target.value = next
+    }
+    const findShutterEl = (key: string): HTMLElement | null => {
+      const grid = gridRef.value
+      if (!grid) return null
+      for (const child of grid.children) {
+        const el = child as HTMLElement
+        if (el.dataset.month === key) {
+          return el.querySelector<HTMLElement>('.image-grid__shutter')
+        }
+      }
+      return null
+    }
+    const clearShutterInlineStyle = (el: HTMLElement | null): void => {
+      if (!el) return
+      el.style.height = ''
+      el.style.marginTop = ''
+      el.style.overflow = ''
+    }
+    const cancelActiveShutter = (key: string): ActiveShutter | undefined => {
+      const active = activeShutters.get(key)
+      if (!active) return undefined
+      cancelAnimationFrame(active.rafId)
+      activeShutters.delete(key)
+      return active
+    }
+    const clearAllShutterMotions = (): void => {
+      shutterTokenSeq += 1
+      for (const [key, active] of activeShutters) {
+        cancelAnimationFrame(active.rafId)
+        clearShutterInlineStyle(findShutterEl(key))
+      }
+      activeShutters.clear()
+      openingZeroKeys.value = new Set()
+      closingKeys.value = new Set()
+      transitionPreview.value = null
+      scrollbarPreviewHeight.value = null
+    }
+    const clearScrollbarPreviewIfIdle = (): void => {
+      if (activeShutters.size === 0) {
+        scrollbarPreviewHeight.value = null
+      }
+    }
+    const prefersReducedMotion = (): boolean =>
+      typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+    const visibleShutterRoom = (shutterEl: HTMLElement): number => {
+      const grid = gridRef.value
+      if (!grid) return 420
+      const gridBottom = grid.getBoundingClientRect().bottom
+      const top = shutterEl.getBoundingClientRect().top
+      return Math.max(200, Math.round(gridBottom - top))
+    }
+    const predecodeImages = async (imgs: readonly HTMLImageElement[]): Promise<void> => {
+      const targets = imgs.slice(0, PREDECODE_MAX_IMGS)
+      if (targets.length === 0) return
+      const jobs = targets.map((img) =>
+        typeof img.decode === 'function'
+          ? img.decode().then(() => { img.classList.remove('tile__pic--pending') }).catch(() => undefined)
+          : Promise.resolve()
+      )
+      await Promise.race([
+        Promise.all(jobs),
+        new Promise<void>((resolve) => window.setTimeout(resolve, PREDECODE_TIMEOUT_MS))
+      ])
+    }
+    const exactContentHeight = (): number => {
+      const grid = gridRef.value
+      const gs = groups.value
+      if (!grid || gs.length === 0) return 0
+      const lastSection = grid.children[gs.length - 1] as HTMLElement | undefined
+      if (!lastSection) return 0
+      return lastSection.offsetTop + lastSection.offsetHeight + GRID_PAD_BOTTOM
+    }
+    const buildCollapsePreview = (): TransitionPreview | null => {
+      const grid = gridRef.value
+      const gs = groups.value
+      if (!grid || closingKeys.value.size === 0 || gs.length === 0) {
+        return null
+      }
+      const sections = grid.children
+      const offsets: number[] = []
+      let accumulatedShrink = 0
+      for (let i = 0; i < gs.length; i++) {
+        const section = sections[i] as HTMLElement | undefined
+        const canvas = section?.querySelector<HTMLElement>('.image-grid__canvas')
+        const canvasTop = canvas ? canvas.offsetTop : 0
+        offsets.push(Math.max(0, canvasTop - accumulatedShrink))
+        if (closingKeys.value.has(gs[i].key)) {
+          const shutterEl = section?.querySelector<HTMLElement>('.image-grid__shutter')
+          if (shutterEl) {
+            const parsedM = parseFloat(getComputedStyle(shutterEl).marginTop)
+            const marginTop = Number.isFinite(parsedM) ? Math.max(0, parsedM) : 0
+            accumulatedShrink += shutterEl.offsetHeight + marginTop
+          }
+        }
+      }
+      const finalScrollHeight = Math.max(0, exactContentHeight() - accumulatedShrink)
+      const predictedScrollTop = Math.min(grid.scrollTop, Math.max(0, finalScrollHeight - grid.clientHeight))
+      return { offsets, scrollTop: predictedScrollTop, scrollHeight: finalScrollHeight }
+    }
+    const collectPredictedViewportImages = (preview: TransitionPreview, skipKey: string): HTMLImageElement[] => {
+      const grid = gridRef.value
+      if (!grid) return []
+      const sections = grid.children
+      const gs = groups.value
+      const viewTop = preview.scrollTop
+      const viewBottom = viewTop + viewportHeight.value
+      const picked: HTMLImageElement[] = []
+      for (let i = 0; i < gs.length; i++) {
+        const g = gs[i]
+        if (g.collapsed || g.key === skipKey || g.canvasHeightPx <= 0) continue
+        const top = preview.offsets[i] ?? 0
+        const bottom = top + g.canvasHeightPx
+        if (bottom <= viewTop || top >= viewBottom) continue
+        const section = sections[i] as HTMLElement | undefined
+        if (!section) continue
+        const imgs = [...section.querySelectorAll<HTMLImageElement>('img.tile__pic')]
+        if (top < viewTop - 100) {
+          imgs.reverse()
+        }
+        for (const img of imgs) {
+          picked.push(img)
+          if (picked.length >= PREDECODE_MAX_IMGS) {
+            return picked
+          }
+        }
+      }
+      return picked
+    }
+    const syncTransitionPreview = (): void => {
+      transitionPreview.value = closingKeys.value.size > 0 ? buildCollapsePreview() : null
+    }
+    const runShutterAnimation = (
+      key: string,
+      phase: 'closing' | 'opening',
+      shutterEl: HTMLElement,
+      fromH: number,
+      toH: number,
+      fromM: number,
+      toM: number,
+      duration: number,
+      onComplete: () => void
+    ): void => {
+      const token = ++shutterTokenSeq
+      shutterEl.style.height = `${fromH}px`
+      shutterEl.style.marginTop = `${fromM}px`
+      shutterEl.style.overflow = 'hidden'
+      let startTime: number | null = null
+      const step = (now: number): void => {
+        const current = activeShutters.get(key)
+        if (!current || current.token !== token) return
+        if (startTime === null) {
+          startTime = now
+        }
+        const t = Math.min(1, (now - startTime) / duration)
+        const ease = 1 - (1 - t) ** 3
+        shutterEl.style.height = `${(fromH + (toH - fromH) * ease).toFixed(2)}px`
+        shutterEl.style.marginTop = `${(fromM + (toM - fromM) * ease).toFixed(2)}px`
+        if (t < 1) {
+          current.rafId = requestAnimationFrame(step)
+          return
+        }
+        activeShutters.delete(key)
+        if (phase === 'opening') {
+          clearShutterInlineStyle(shutterEl)
+        }
+        onComplete()
+      }
+      const rafId = requestAnimationFrame(step)
+      activeShutters.set(key, { phase, rafId, token })
+    }
+
+    const isVisuallyCollapsed = (g: Pick<GridGroup, 'key' | 'collapsed'>): boolean => {
+      if (closingKeys.value.has(g.key)) return true
+      if (activeShutters.get(g.key)?.phase === 'opening') return false
+      return g.collapsed
+    }
+    const isShutterZero = (key: string): boolean => openingZeroKeys.value.has(key)
+
+    const toggleCollapse = (g: GridGroup): void => {
+      const key = g.key
+      const prev = cancelActiveShutter(key)
+      const currentlyClosing = prev ? prev.phase === 'closing' : g.collapsed
+
+      if (currentlyClosing) {
+        removeKeyFromSet(closingKeys, key)
+        if (prev?.phase === 'closing') {
+          measureOffsets()
+          syncTransitionPreview()
+          const shutterEl = findShutterEl(key)
+          if (!shutterEl || g.canvasHeightPx <= 0 || prefersReducedMotion()) {
+            clearShutterInlineStyle(shutterEl)
+            void nextTick(() => {
+              measureOffsets()
+              clearScrollbarPreviewIfIdle()
+            })
+            return
+          }
+          const toH = Math.min(g.canvasHeightPx, visibleShutterRoom(shutterEl))
+          const currentH = Math.round(shutterEl.getBoundingClientRect().height)
+          const fromH = Math.min(Math.max(0, currentH), toH)
+          const parsedM = parseFloat(getComputedStyle(shutterEl).marginTop)
+          const fromM = Number.isFinite(parsedM) ? Math.min(10, Math.max(0, parsedM)) : 0
+          if (fromH >= toH) {
+            clearShutterInlineStyle(shutterEl)
+            void nextTick(() => {
+              measureOffsets()
+              clearScrollbarPreviewIfIdle()
+            })
+            return
+          }
+          const curShutterSpace = shutterEl.offsetHeight + fromM
+          scrollbarPreviewHeight.value = Math.max(0, exactContentHeight() + (g.canvasHeightPx + 10) - curShutterSpace)
+          const duration = Math.max(110, Math.round(SHUTTER_OPEN_MS * ((toH - fromH) / Math.max(1, toH))))
+          runShutterAnimation(key, 'opening', shutterEl, fromH, toH, fromM, 10, duration, () => {
+            void nextTick(() => {
+              measureOffsets()
+              clearScrollbarPreviewIfIdle()
+            })
+          })
+          return
+        }
+
+        addKeyToSet(openingZeroKeys, key)
+        removeKeyFromSet(collapsedKeys, key)
+        const token = ++shutterTokenSeq
+        activeShutters.set(key, { phase: 'opening', rafId: 0, token })
+        void (async () => {
+          await nextTick()
+          if (activeShutters.get(key)?.token !== token) return
+          measureOffsets()
+          await nextTick()
+          if (activeShutters.get(key)?.token !== token) return
+          const shutterEl = findShutterEl(key)
+          const expanded = groups.value.find((item) => item.key === key)
+          if (!shutterEl || !expanded || expanded.canvasHeightPx <= 0 || prefersReducedMotion()) {
+            activeShutters.delete(key)
+            removeKeyFromSet(openingZeroKeys, key)
+            clearShutterInlineStyle(shutterEl)
+            void nextTick(() => {
+              measureOffsets()
+              clearScrollbarPreviewIfIdle()
+            })
+            return
+          }
+          await predecodeImages([...shutterEl.querySelectorAll<HTMLImageElement>('img.tile__pic')])
+          if (activeShutters.get(key)?.token !== token) return
+          const toH = Math.min(expanded.canvasHeightPx, visibleShutterRoom(shutterEl))
+          if (toH <= 0) {
+            activeShutters.delete(key)
+            removeKeyFromSet(openingZeroKeys, key)
+            clearShutterInlineStyle(shutterEl)
+            void nextTick(() => {
+              measureOffsets()
+              clearScrollbarPreviewIfIdle()
+            })
+            return
+          }
+          scrollbarPreviewHeight.value = exactContentHeight() + expanded.canvasHeightPx + 10
+          shutterEl.style.height = '0px'
+          shutterEl.style.marginTop = '0px'
+          shutterEl.style.overflow = 'hidden'
+          removeKeyFromSet(openingZeroKeys, key)
+          runShutterAnimation(key, 'opening', shutterEl, 0, toH, 0, 10, SHUTTER_OPEN_MS, () => {
+            void nextTick(() => {
+              measureOffsets()
+              clearScrollbarPreviewIfIdle()
+            })
+          })
+        })()
+        return
+      }
+
+      removeKeyFromSet(openingZeroKeys, key)
+      const shutterEl = findShutterEl(key)
+      if (!shutterEl || g.canvasHeightPx <= 0 || prefersReducedMotion()) {
+        removeKeyFromSet(closingKeys, key)
+        syncTransitionPreview()
+        clearScrollbarPreviewIfIdle()
+        clearShutterInlineStyle(shutterEl)
+        addKeyToSet(collapsedKeys, key)
+        return
+      }
+      const room = visibleShutterRoom(shutterEl)
+      const fullTarget = Math.min(g.canvasHeightPx, room)
+      const currentH = Math.round(shutterEl.getBoundingClientRect().height)
+      const fromH = Math.min(currentH > 0 ? currentH : fullTarget, g.canvasHeightPx, room)
+      if (fromH <= 0) {
+        removeKeyFromSet(closingKeys, key)
+        syncTransitionPreview()
+        clearScrollbarPreviewIfIdle()
+        clearShutterInlineStyle(shutterEl)
+        addKeyToSet(collapsedKeys, key)
+        return
+      }
+      const parsedM = parseFloat(getComputedStyle(shutterEl).marginTop)
+      const fromM = Number.isFinite(parsedM)
+        ? Math.min(10, Math.max(0, parsedM))
+        : Math.min(10, (10 * fromH) / Math.max(1, fullTarget))
+      const duration = prev ? Math.max(110, Math.round(SHUTTER_CLOSE_MS * (fromH / Math.max(1, fullTarget)))) : SHUTTER_CLOSE_MS
+      if (prev?.phase === 'opening') {
+        measureOffsets()
+      }
+      addKeyToSet(closingKeys, key)
+      const preview = buildCollapsePreview()
+      transitionPreview.value = preview
+      const token = ++shutterTokenSeq
+      activeShutters.set(key, { phase: 'closing', rafId: 0, token })
+      void (async () => {
+        await nextTick()
+        if (activeShutters.get(key)?.token !== token) return
+        if (preview) {
+          await predecodeImages(collectPredictedViewportImages(preview, key))
+          if (activeShutters.get(key)?.token !== token) return
+        }
+        const liveShutter = findShutterEl(key)
+        if (!liveShutter) {
+          activeShutters.delete(key)
+          removeKeyFromSet(closingKeys, key)
+          addKeyToSet(collapsedKeys, key)
+          void nextTick(() => {
+            measureOffsets()
+            syncTransitionPreview()
+            clearScrollbarPreviewIfIdle()
+          })
+          return
+        }
+        scrollbarPreviewHeight.value = preview?.scrollHeight ?? null
+        runShutterAnimation(key, 'closing', liveShutter, fromH, 0, fromM, 0, duration, () => {
+          addKeyToSet(collapsedKeys, key)
+          removeKeyFromSet(closingKeys, key)
+          void nextTick(() => {
+            measureOffsets()
+            syncTransitionPreview()
+            clearScrollbarPreviewIfIdle()
+          })
+        })
+      })()
+    }
+
+    const closeRetarget = (): void => {
+      retargetKey.value = null
+      retargetAnchor.value = null
+    }
+    const toggleRetarget = async (g: GridGroup, e: MouseEvent): Promise<void> => {
+      if (retargetKey.value === g.key) {
+        closeRetarget()
+        return
+      }
+      retargetKey.value = g.key
+      retargetAnchor.value = e.currentTarget as HTMLElement | null
+      try {
+        categoryPaths.value = await fetchCategoryPaths(true)
+      } catch {
+        categoryPaths.value = []
+      }
+    }
+    const retargetGroup = computed(() =>
+      retargetKey.value ? (groups.value.find((item) => item.key === retargetKey.value) ?? null) : null
+    )
+    const onSelectGroupDir = (dir: string): void => {
+      const targetGroup = retargetGroup.value
+      closeRetarget()
+      if (targetGroup) {
+        void suggest.retargetDir(targetGroup.ids, dir)
+      }
+    }
 
     const item = (id: number): GalleryItemVO => gallery.byIdMap.get(id) as GalleryItemVO
     // R-18 图在网格里遮挡（设置里可以关掉模糊）
     const masked = (id: number): boolean => item(id).isR18 && settings.values.r18Blur
-    // 仅在渲染分组标题栏复选框时计算是否全选，不进入布局计算链
-    const isGroupAllSelected = (g: Pick<GridGroup, 'ids'>): boolean =>
-      areAllGroupIdsSelected(g.ids, gallery.selectedSet, gallery.multi)
+    // 仅在渲染分组标题栏复选框时计算选择态（none / partial / all），不进入布局计算链
+    const groupSelectionState = (g: Pick<GridGroup, 'ids'>): GroupSelectionState =>
+      getGroupSelectionState(g.ids, gallery.selectedSet, gallery.multi)
+    const isGroupAllSelected = (g: Pick<GridGroup, 'ids'>): boolean => groupSelectionState(g) === 'all'
 
     const { groups, flatLayout, visibleRowsByGroup } = createImageGridLayout({
       items: () => gallery.items,
@@ -318,6 +809,8 @@ export default defineComponent({
       rowHeight: () => gallery.rowHeight,
       aiView: () => aiView.value,
       groupByMonth: () => settings.values.groupByMonth,
+      collapsedKeys,
+      transitionPreview,
       galleryWidth,
       gridContentWidth,
       viewportHeight,
@@ -365,7 +858,7 @@ export default defineComponent({
         const section = sections[i] as HTMLElement | undefined
         const canvas = section?.querySelector<HTMLElement>('.image-grid__canvas')
         nextCanvas.push(canvas ? canvas.offsetTop : 0)
-        if (gs[i].timeline && section) {
+        if (gs[i].timeline && !gs[i].collapsed && section) {
           nextMonths.push({ top: section.offsetTop, label: gs[i].label })
         }
       }
@@ -376,7 +869,10 @@ export default defineComponent({
         monthOffsets.value = nextMonths
       }
       const lastIdx = gs.length - 1
-      totalLayoutHeight.value = nextCanvas[lastIdx] + gs[lastIdx].canvasHeightPx + GRID_PAD_BOTTOM
+      const lastSection = sections[lastIdx] as HTMLElement | undefined
+      totalLayoutHeight.value = gs[lastIdx].collapsed
+        ? (lastSection ? lastSection.offsetTop + lastSection.offsetHeight : 0) + GRID_PAD_BOTTOM
+        : nextCanvas[lastIdx] + gs[lastIdx].canvasHeightPx + GRID_PAD_BOTTOM
       if (pendingAnchor) {
         const anchor = pendingAnchor
         pendingAnchor = null
@@ -391,6 +887,9 @@ export default defineComponent({
 
     let scrollRaf = 0
     const onScroll = (): void => {
+      if (retargetKey.value !== null) {
+        closeRetarget()
+      }
       if (scrollRaf) return
       scrollRaf = requestAnimationFrame(() => {
         scrollRaf = 0
@@ -398,23 +897,116 @@ export default defineComponent({
       })
     }
 
-    // 按下的时间：按住约 0.4 秒再拖是系统原生拖拽（带出原文件到别的软件），直接拖是拖到侧栏源目录
+    // 按下的时间：按住约 0.75 秒再拖是系统原生拖拽（带出原文件到别的软件），直接拖是拖到侧栏源目录
     let pressAt: number | null = null
     let moveAt: number | null = null
-    const onTileDown = (event: MouseEvent): void => {
-      pressAt = event.button === 0 ? event.timeStamp : null
+    let downX = 0
+    let downY = 0
+    let pressedId: number | null = null
+    let pressTargets: number[] = []
+    let suppressNextClick = false
+    let chargeTimer: ReturnType<typeof setTimeout> | null = null
+    let pressTimer: ReturnType<typeof setTimeout> | null = null
+    const chargingIds = shallowRef<ReadonlySet<number>>(new Set())
+    const dragReadyIds = shallowRef<ReadonlySet<number>>(new Set())
+
+    const clearDragReady = (): void => {
+      if (chargeTimer !== null) {
+        clearTimeout(chargeTimer)
+        chargeTimer = null
+      }
+      if (pressTimer !== null) {
+        clearTimeout(pressTimer)
+        pressTimer = null
+      }
+      if (chargingIds.value.size > 0) {
+        chargingIds.value = new Set()
+      }
+      if (dragReadyIds.value.size > 0) {
+        dragReadyIds.value = new Set()
+      }
+    }
+    const cancelPress = (): void => {
+      pressAt = null
       moveAt = null
+      pressedId = null
+      pressTargets = []
+      clearDragReady()
+    }
+    const resolvePressTargets = (id: number): number[] => {
+      if (gallery.isSelected(id) && gallery.selected.length > 1) {
+        const list = gallery.selected.filter((x) => {
+          const p = gallery.byIdMap.get(x)
+          return p && !p.missing && !p.offline
+        })
+        return list.length > 0 ? list : [id]
+      }
+      return [id]
+    }
+    const onTileDown = (event: MouseEvent, id: number): void => {
+      cancelPress()
+      suppressNextClick = false
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return
+      }
+      if ((event.target as HTMLElement | null)?.closest('.tile__chk')) {
+        return
+      }
+      const target = gallery.byIdMap.get(id)
+      if (!target || target.missing || target.offline) {
+        return
+      }
+      pressedId = id
+      pressTargets = resolvePressTargets(id)
+      pressAt = event.timeStamp
+      downX = event.clientX
+      downY = event.clientY
+      chargeTimer = setTimeout(() => {
+        chargeTimer = null
+        if (pressAt !== null && pressedId === id && dragReadyIds.value.size === 0) {
+          chargingIds.value = new Set(pressTargets)
+        }
+      }, CHARGE_DELAY_MS)
+      pressTimer = setTimeout(() => {
+        pressTimer = null
+        if (pressAt !== null && pressedId === id) {
+          chargingIds.value = new Set()
+          dragReadyIds.value = new Set(pressTargets)
+        }
+      }, LONG_PRESS_MS)
+    }
+    const onTileLeave = (id: number): void => {
+      if (pressedId === id) {
+        cancelPress()
+      }
     }
     const onGridMove = (event: MouseEvent): void => {
-      if (pressAt !== null && (event.buttons & 1)) moveAt = event.timeStamp
+      if (pressAt === null || !(event.buttons & 1)) {
+        return
+      }
+      moveAt = event.timeStamp
+      if (
+        dragReadyIds.value.size === 0 &&
+        event.timeStamp - pressAt < LONG_PRESS_MS &&
+        Math.hypot(event.clientX - downX, event.clientY - downY) > PRESS_DRIFT_CANCEL_PX
+      ) {
+        cancelPress()
+      }
+    }
+    const onWindowMouseUp = (): void => {
+      if (dragReadyIds.value.size > 0 && gallery.multi && pressedId !== null && gallery.isSelected(pressedId)) {
+        suppressNextClick = true
+      }
+      cancelPress()
     }
 
     // 开始拖：跟手的是一个小方块缩略图，多张时角上显示张数（只能拖到侧栏的源目录上）
     const onDragStart = (e: DragEvent, id: number): void => {
       const ids = gallery.startDrag(id)
       // Chromium 的 dragstart 沿用按下时间。采用触发拖动的鼠标移动时间，避免渲染延迟影响判断。
-      const longPress = pressAt !== null && (moveAt ?? performance.now()) - pressAt >= LONG_PRESS_MS
-      pressAt = null
+      const longPress = dragReadyIds.value.has(id) || (pressAt !== null && (moveAt ?? performance.now()) - pressAt >= LONG_PRESS_MS)
+      suppressNextClick = false
+      cancelPress()
       if (longPress) {
         e.preventDefault()
         gallery.endDrag()
@@ -445,8 +1037,17 @@ export default defineComponent({
       setTimeout(() => ghost.remove(), 0)
     }
 
+    const onDragEnd = (): void => {
+      cancelPress()
+      gallery.endDrag()
+    }
+
     const onTileClick = (e: MouseEvent, id: number): void => {
       gridRef.value?.focus({ preventScroll: true })
+      if (suppressNextClick) {
+        suppressNextClick = false
+        return
+      }
       if (e.shiftKey) {
         gallery.selectRange(id)
       } else if (e.ctrlKey || e.metaKey) {
@@ -470,9 +1071,47 @@ export default defineComponent({
       gallery.zoomBy(e.deltaY < 0 ? -1 : 1)
     }
 
+    // 渐进式缩略图解码记录（有界缓存，已解码缩略图直接展示，不再重复闪烁占位）
+    const MAX_DECODED_THUMBS = 4000
+    const decodedThumbs = new Set<string>()
+    let querySwitchAt = performance.now()
+    const isThumbLoaded = (hash: string): boolean => decodedThumbs.has(hash)
+    const rememberDecodedThumb = (hash: string): void => {
+      if (!hash) return
+      if (decodedThumbs.has(hash)) return
+      if (decodedThumbs.size >= MAX_DECODED_THUMBS) {
+        let drop = MAX_DECODED_THUMBS >> 1
+        for (const old of decodedThumbs) {
+          decodedThumbs.delete(old)
+          if (--drop <= 0) break
+        }
+      }
+      decodedThumbs.add(hash)
+    }
+    const onThumbLoad = (e: Event, hash: string, rowOrder: number): void => {
+      rememberDecodedThumb(hash)
+      const img = e.currentTarget as HTMLImageElement | null
+      if (!img || !img.classList.contains('tile__pic--pending')) return
+      const withinSwitch = performance.now() - querySwitchAt < 500
+      if (!withinSwitch || prefersReducedMotion()) {
+        img.classList.remove('tile__pic--pending')
+        return
+      }
+      const delay = Math.min(rowOrder * 24, 120)
+      img.style.transitionDelay = `${delay}ms`
+      requestAnimationFrame(() => {
+        img.classList.remove('tile__pic--pending')
+        window.setTimeout(() => {
+          img.style.transitionDelay = ''
+        }, delay + 200)
+      })
+    }
     const onThumbError = (e: Event): void => {
       const img = e.currentTarget as HTMLImageElement | null
-      if (img) img.hidden = true
+      if (img) {
+        img.classList.remove('tile__pic--pending')
+        img.hidden = true
+      }
     }
 
     // 把某张图滚到看得见的位置：单按一下平滑滚过去，按住不放连续跳时直接到位（平滑滚动会跟不上）
@@ -508,7 +1147,11 @@ export default defineComponent({
     const verticalNeighbor = (id: number, dir: -1 | 1): number | null => {
       const current = flatLayout.value.byTileId.get(id)
       if (!current) {
-        return null
+        const flat = flatLayout.value.flat
+        if (flat.length === 0) {
+          return null
+        }
+        return dir > 0 ? flat[0].firstId : flat[flat.length - 1].firstId
       }
       const target = flatLayout.value.flat[current.flatIndex + dir]
       if (!target) {
@@ -571,7 +1214,7 @@ export default defineComponent({
           return
         }
         e.preventDefault()
-        const compare = gallery.selected.length === 2
+        const compare = gallery.selected.length >= 2
         viewer.show(compare ? undefined : cur, compare ? null : findThumbnailRect(cur))
         return
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
@@ -621,14 +1264,20 @@ export default defineComponent({
         gridObserver.observe(grid)
       }
       window.addEventListener('keydown', onKey)
+      window.addEventListener('mouseup', onWindowMouseUp)
+      window.addEventListener('blur', cancelPress)
       void nextTick(measureOffsets)
     })
     onBeforeUnmount(() => {
       gridRef.value?.removeEventListener('scroll', onScroll)
       cancelAnimationFrame(scrollRaf)
+      cancelPress()
+      clearAllShutterMotions()
       containerObserver?.disconnect()
       gridObserver?.disconnect()
       window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mouseup', onWindowMouseUp)
+      window.removeEventListener('blur', cancelPress)
     })
 
     watch(() => gallery.rowHeight, () => {
@@ -639,11 +1288,16 @@ export default defineComponent({
 
     watch(groups, measureOffsets, { flush: 'post' })
 
-    // 换视图或重新查询后回到顶部
+    // 换视图或重新查询后回到顶部并重置分组折叠/改目录弹层
     watch(
       () => gallery.queryKey,
       () => {
+        querySwitchAt = performance.now()
         pendingAnchor = null
+        cancelPress()
+        clearAllShutterMotions()
+        collapsedKeys.value = new Set()
+        closeRetarget()
         gridRef.value?.scrollTo({ top: 0 })
         syncWindow(0)
       }
@@ -671,16 +1325,35 @@ export default defineComponent({
       visibleRowsByGroup,
       monthOffsets,
       totalLayoutHeight,
+      scrollbarPreviewHeight,
+      retargetKey,
+      retargetAnchor,
+      retargetGroup,
+      categoryPaths,
+      isVisuallyCollapsed,
+      isShutterZero,
+      toggleCollapse,
+      toggleRetarget,
+      closeRetarget,
+      onSelectGroupDir,
       item,
       masked,
+      groupSelectionState,
       isGroupAllSelected,
       thumbUrl,
       onTileClick,
       onTileDblClick,
       onTileDown,
+      onTileLeave,
       onGridMove,
       onDragStart,
+      onDragEnd,
+      chargingIds,
+      dragReadyIds,
+      chargeDurationMs: CHARGE_DURATION_MS,
       onWheel,
+      isThumbLoaded,
+      onThumbLoad,
       onThumbError
     }
   }

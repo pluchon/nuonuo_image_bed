@@ -13,6 +13,7 @@ import {
   renameRowsUnder,
   observeOrganizeTarget,
   retireRowsUnder,
+  syncOrganizeTarget,
   unhideRowsUnder,
   updateBatchStatus,
   updateOpStatus,
@@ -223,6 +224,8 @@ export async function renameCategoryFolder(ref: FolderRefDTO, rawName: unknown):
     await db.transaction(async (tx) => {
       if (root) {
         await renameRowsUnder(tx, root.id, folder.rel, newRel)
+      } else {
+        await syncOrganizeTarget(tx, folder.rel, newRel, true)
       }
       await updateOpStatus(tx, op.id, 'DONE')
       await updateBatchStatus(tx, batchId, 'APPLIED')
@@ -273,6 +276,8 @@ export async function deleteCategoryFolder(ref: FolderRefDTO): Promise<number> {
     await db.transaction(async (tx) => {
       if (root) {
         await retireRowsUnder(tx, root.id, folder.rel)
+      } else {
+        await syncOrganizeTarget(tx, folder.rel, folder.rel, true)
       }
       await updateOpStatus(tx, op.id, 'DONE')
       await updateBatchStatus(tx, batchId, 'APPLIED')

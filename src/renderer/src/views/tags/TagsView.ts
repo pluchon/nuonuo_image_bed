@@ -9,6 +9,7 @@ import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
 import { useViewStore } from '@/stores/view'
 import { tagColor } from '@/theme/tagPalette'
+import { matchesTagQuery } from '@/utils/tagSearch'
 
 // 调色板里给分类换色时可选的 8 个经典色（粉、紫、绿、橙、蓝、青、珊瑚、灰蓝）在 12 色里的序号
 const SWATCHES = [0, 1, 2, 3, 4, 5, 7, 9]
@@ -51,12 +52,13 @@ export default defineComponent({
     )
     const selected = computed(() => tagsStore.tags.find((t) => t.id === selectedId.value) ?? null)
 
-    // 按名字或别名搜（不区分大小写）
-    const matches = (t: TagVO, q: string): boolean => !q || t.name.toLowerCase().includes(q) || t.aliases.some((a) => a.toLowerCase().includes(q))
+    // 按名字或别名搜（支持原文与拼音/简拼）
+    const matches = (t: TagVO, q: string): boolean =>
+      !q || matchesTagQuery(t.name, q) || t.aliases.some((a) => matchesTagQuery(a, q))
 
     // 每个分类一张卡片：标签按图片数排；选中的标签深底白字
     const groups = computed(() => {
-      const q = query.value.trim().toLowerCase()
+      const q = query.value.trim()
       const byCategory = new Map<number, TagVO[]>()
       for (const t of tagsStore.tags) {
         if (!matches(t, q)) continue

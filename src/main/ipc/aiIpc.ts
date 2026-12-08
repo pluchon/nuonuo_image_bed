@@ -26,7 +26,7 @@ import { decideCategoryProposal, getCategoryProposal } from '../services/ai/cate
 import { scheduleEmbedding } from '../services/ai/embeddingService'
 import { cancelAllLooks, getLookState, getSuggestionRefreshStatus, lookNow, refreshSuggestion, retryLook } from '../services/ai/lookService'
 import { predictNext } from '../services/ai/nextPrediction'
-import { approveOrganize, cancelOrganize, estimateOrganize, getOrganizeState, startOrganize, triggerEarlyPlan } from '../services/ai/organizeService'
+import { approveOrganize, cancelOrganize, estimateOrganize, getOrganizeState, recomputePendingDirSuggestions, startOrganize, triggerEarlyPlan } from '../services/ai/organizeService'
 import {
   estimateReorganize,
   relookSingleImage,
@@ -34,7 +34,7 @@ import {
   resetSingleImageToSource,
   startReorganizeRelook
 } from '../services/ai/reorganizeService'
-import { acceptAllSuggestions, assistPrompt, decideMany, decideSuggestion, importAssist, listSuggestions } from '../services/ai/suggestionService'
+import { acceptAllSuggestions, assistPrompt, decideMany, decideSuggestion, importAssist, listSuggestions, retargetSuggestionDir } from '../services/ai/suggestionService'
 import { getRatingProgress } from '../services/rating/ratingService'
 import { handle } from './handle'
 import { refreshImageIndex, requireDatabase } from './shared'
@@ -231,6 +231,14 @@ export function registerAiIpc(paths: DataPaths): void {
       throw new BizError('BAD_REQUEST', '参数不对')
     }
     return decideMany(imageIds, accept).then(refreshImageIndex)
+  })
+  handle(IpcChannel.suggestionRetargetDir, async (_event, imageIds: unknown, dir: unknown) => {
+    requireDatabase()
+    return retargetSuggestionDir(imageIds, dir).then(refreshImageIndex)
+  })
+  handle(IpcChannel.suggestionRecomputeDirs, async () => {
+    requireDatabase()
+    return recomputePendingDirSuggestions()
   })
   handle(IpcChannel.ratingProgress, async () => getRatingProgress())
   handle(IpcChannel.organizeState, async () => {

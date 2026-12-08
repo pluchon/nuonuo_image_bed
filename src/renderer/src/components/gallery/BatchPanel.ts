@@ -1,29 +1,31 @@
 import { computed, defineComponent, ref } from 'vue'
 import { cleanupArchivedSources, undoDelete } from '@/api/files'
 import { thumbUrl } from '@/api/gallery'
-import { useGalleryStore } from '@/stores/gallery'
+import { useTagInputSuggest } from '@/composables/useTagInputSuggest'
 import { useAssistantStore } from '@/stores/assistant'
+import { useGalleryStore } from '@/stores/gallery'
 import { useSettingsStore } from '@/stores/settings'
+import { useSuggestStore } from '@/stores/suggest'
 import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
 import { useTransferStore } from '@/stores/transfer'
-import { useSuggestStore } from '@/stores/suggest'
+import { useViewerStore } from '@/stores/viewer'
 import { useViewStore } from '@/stores/view'
 
 // 叠放的缩略图最多显示几张
 const THUMBS_SHOWN = 4
 
-// 多选时的批量面板：已选张数、叠放缩略图、共同标签（可一起移除）、一起加标签（标签已满的图片跳过）、全部标 / 取消 R-18（照原型）
+// 多选时的批量面板：已选张数、叠放缩略图、共同标签（可一起移除）、一起加标签（支持联想与分类选择）、全部标 / 取消 R-18、双图并排对比与文件操作
 export default defineComponent({
   name: 'BatchPanel',
   setup() {
     const gallery = useGalleryStore()
     const suggest = useSuggestStore()
     const viewStore = useViewStore()
+    const viewer = useViewerStore()
     const aiView = computed(() => viewStore.page === 'gallery' && viewStore.view === 'ai')
     const tagsStore = useTagsStore()
     const settings = useSettingsStore()
-    const draft = ref('')
     const busy = ref(false)
 
     const thumbs = computed(() => {
@@ -34,9 +36,12 @@ export default defineComponent({
         .filter((i) => i !== undefined)
     })
     const more = computed(() => Math.max(0, gallery.selected.length - THUMBS_SHOWN))
+    const canCompare = computed(() => gallery.selected.length >= 2)
+    const compareLabel = computed(() => (gallery.selected.length === 2 ? '并排对比' : '多图对比'))
     const blurR18 = computed(() => settings.values.r18Blur)
 
     const colorOf = (id: number) => tagsStore.colorOf(id)
+    const categoryName = (id: number): string => tagsStore.categoryById(id)?.name ?? ''
 
     // 跑一个批量操作，期间按钮不可点
     const run = async (fn: () => Promise<unknown>): Promise<void> => {
@@ -48,26 +53,39 @@ export default defineComponent({
       }
     }
 
-    const onInput = (e: Event): void => {
-      draft.value = (e.target as HTMLInputElement).value
-    }
-    // 回车给所有选中的图加标签；新标签放进默认分类（主题）
-    const onEnter = (e: KeyboardEvent): void => {
-      const text = draft.value.trim()
-      if (e.isComposing || !text || busy.value) {
-        return
-      }
-      void run(async () => {
-        if (await gallery.addTag(text)) {
-          draft.value = ''
+    const suggestInput = useTagInputSuggest({
+      tags: () => tagsStore.tags,
+      defaultCategoryId: () => tagsStore.defaultCategoryId,
+      findExact: (name) => tagsStore.findExact(name),
+      excludeIds: () => gallery.commonTags.map((t) => t.id),
+      busy,
+      onSubmit: async (text, categoryId) => {
+        const matched = tagsStore.findExact(text)
+        if (
+          gallery.commonTags.some(
+            (t) => t.name.toLowerCase() === text.toLowerCase() || (matched && t.id === matched.id)
+          )
+        ) {
+          return true
         }
-      })
-    }
+        let ok = false
+        await run(async () => {
+          ok = await gallery.addTag(text, categoryId)
+        })
+        return ok
+      }
+    })
+
     const onRemove = (tagId: number): void => {
       void run(() => gallery.removeTag(tagId))
     }
     const onR18 = (value: boolean): void => {
       void run(() => gallery.setR18(value))
+    }
+    const compareSelected = (): void => {
+      if (canCompare.value) {
+        viewer.show()
+      }
     }
 
     const transfer = useTransferStore()
@@ -122,6 +140,27 @@ export default defineComponent({
         }
       })
     }
-    return { gallery, suggest, aiView, transfer, thumbs, more, blurR18, draft, busy, colorOf, thumbUrl, onInput, onEnter, onRemove, onR18, askNono, onCleanupArchived }
+    return {
+      gallery,
+      suggest,
+      tagsStore,
+      aiView,
+      transfer,
+      thumbs,
+      more,
+      canCompare,
+      compareLabel,
+      blurR18,
+      busy,
+      colorOf,
+      categoryName,
+      thumbUrl,
+      onRemove,
+      onR18,
+      compareSelected,
+      askNono,
+      onCleanupArchived,
+      ...suggestInput
+    }
   }
 })

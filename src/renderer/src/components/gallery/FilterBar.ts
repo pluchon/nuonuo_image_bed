@@ -13,6 +13,7 @@ import { fetchUntaggedDirs } from '@/api/edit'
 import { useFoldersStore } from '@/stores/folders'
 import { useGalleryStore } from '@/stores/gallery'
 import { useLibraryStore } from '@/stores/library'
+import { useSuggestStore } from '@/stores/suggest'
 import { useTagsStore } from '@/stores/tags'
 import { useViewStore } from '@/stores/view'
 import { ICON } from '@/theme/icons'
@@ -111,6 +112,7 @@ export default defineComponent({
     const gallery = useGalleryStore()
     const viewStore = useViewStore()
     const library = useLibraryStore()
+    const suggest = useSuggestStore()
     const folders = useFoldersStore()
     const tagsStore = useTagsStore()
     const draft = ref(gallery.q)
@@ -180,6 +182,7 @@ export default defineComponent({
       }
       return folders.hasChildren(dir)
     })
+    const showRecomputeDirs = computed(() => viewStore.page === 'gallery' && viewStore.view === 'ai')
 
     // “还没打标签”的目录项：进入这个视图、列表刷新后重新读
     const loadUntaggedDirs = async (): Promise<void> => {
@@ -420,6 +423,8 @@ export default defineComponent({
       showDirs,
       showMore,
       showHereOnly,
+      showRecomputeDirs,
+      suggest,
       tagQuery,
       tagSearchInput,
       tagOptions,

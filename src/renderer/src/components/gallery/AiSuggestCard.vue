@@ -26,7 +26,7 @@
         </button>
       </div>
     </div>
-    <div v-for="g in items" :key="g.key" class="sugg__row">
+    <div v-for="g in items" :key="g.key" class="sugg__row" :class="{ 'sugg__row--dir': g.kind === 'dir' }">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--a)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="icons[g.kind]" /></svg>
       <span class="sugg__kind">{{ kinds[g.kind] }}</span>
       <input
@@ -36,6 +36,9 @@
         class="sugg__input"
         type="text"
         :disabled="busy || refreshing"
+        @input="onEditInput(g)"
+        @keydown.down="onDirArrow($event, g, 1)"
+        @keydown.up="onDirArrow($event, g, -1)"
         @keydown.enter="onEditEnter($event, g)"
         @keydown.escape="onEditEscape($event)"
         @blur="commitDraft(g)"
@@ -49,7 +52,8 @@
         @click="startEdit(g)"
       >{{ drafts[g.key] ?? g.value }}</button>
       <span v-else class="sugg__val">{{ g.value }}</span>
-      <span v-if="g.isNew && !drafts[g.key]" class="sugg__new">新建</span>
+      <span v-if="g.kind === 'dir' && g.missing && !drafts[g.key]" class="sugg__missing">目录已失效</span>
+      <span v-else-if="g.isNew && !drafts[g.key]" class="sugg__new">新建</span>
       <button class="sugg__ok" type="button" :aria-label="g.kind === 'r18Review' ? '保留 R-18' : '采用'" :disabled="busy || refreshing" @click="decide(g.key, true)">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
       </button>
@@ -57,6 +61,36 @@
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17" /></svg>
       </button>
     </div>
+    <Teleport to="body">
+      <Transition name="nn-pop">
+        <div
+          v-if="dirEditing && filteredDirPaths.length > 0"
+          class="sugg-dir-pop"
+          :class="{ 'sugg-dir-pop--above': dirPopPlacement === 'above' }"
+          :style="dirPopStyle"
+          role="listbox"
+          aria-label="现有类目录候选"
+        >
+          <span class="sugg-dir-pop__arrow" :style="{ left: `${dirPopArrowLeft}px` }" aria-hidden="true" />
+          <div class="sugg-dir-pop__list nn-noscroll">
+            <button
+              v-for="(path, idx) in filteredDirPaths"
+              :key="path"
+              class="sugg-dir-pop__opt"
+              :class="{ 'sugg-dir-pop__opt--active': dirNavigated && idx === dirHighlight }"
+              type="button"
+              role="option"
+              :aria-selected="dirEditing && path.toLowerCase() === (drafts[dirEditing.key] ?? dirEditing.value).toLowerCase()"
+              @mouseenter="onDirHover(idx)"
+              @mousedown.prevent="dirEditing && pickDirCandidate(dirEditing, path)"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--c-i-C25B85)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="heartFolderIcon" /></svg>
+              <span class="sugg-dir-pop__name">{{ path }}</span>
+            </button>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
   </div>
 </template>
 

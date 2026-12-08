@@ -74,6 +74,9 @@ vi.mock('@/utils/gridLayout', () => ({
   ROW_HEIGHTS: [110, 140, 180, 230, 300]
 }))
 
+const selectionModule = '../../src/renderer/src/utils/gallerySelection.ts'
+vi.mock('@/utils/gallerySelection', async () => await import(selectionModule))
+
 vi.mock('@/theme/tagPalette', () => ({
   tagColor: () => ({ bg: '', ink: '', line: '', dot: '' })
 }))
@@ -91,6 +94,11 @@ type GalleryStoreModule = {
     onlyR18: boolean
     onlyHere: boolean
     tagIds: number[]
+    dirs: Array<{ kind: 'source'; id: number } | { kind: 'category'; name: string }>
+    more: Record<string, unknown>
+    loaded: boolean
+    error: string
+    queryKey: number
     items: GalleryItemVO[]
     selected: number[]
     selectedSet: ReadonlySet<number>
@@ -98,6 +106,7 @@ type GalleryStoreModule = {
     primary: number | null
     primaryItem: GalleryItemVO | undefined
     detail: ImageDetailVO | null
+    resetFilters: () => void
     load: () => Promise<void>
     selectOne: (id: number | null) => void
     toggle: (id: number) => void
@@ -116,8 +125,12 @@ type GalleryStoreModule = {
 
 type ViewStoreModule = {
   useViewStore: () => {
+    page: string
+    view: string
+    dir: { kind: 'source'; id: number; sub?: string } | { kind: 'category'; name: string } | null
     show: (view: 'all' | 'untagged' | 'recent' | 'r18' | 'ai') => void
     showDir: (dir: { kind: 'source'; id: number; sub?: string } | { kind: 'category'; name: string }) => void
+    showTags: () => void
   }
 }
 
@@ -459,5 +472,114 @@ describe('useGalleryStore (shallowRef & incremental edits)', () => {
     expect([...gallery.selectedSet]).toEqual([2])
     expect(gallery.isSelected(1)).toBe(false)
     expect(gallery.isSelected(2)).toBe(true)
+  })
+
+  it('viewStore show and showDir deduplicate repeated active targets without mutating dir reference', async () => {
+    const viewStore = useViewStore()
+    let changes = 0
+    watch(
+      () => [viewStore.view, viewStore.dir] as const,
+      () => {
+        changes += 1
+      }
+    )
+
+    viewStore.show('all')
+    await nextTick()
+    expect(changes).toBe(0)
+
+    const dirA = { kind: 'category' as const, name: 'Cats' }
+    viewStore.showDir(dirA)
+    await nextTick()
+    expect(changes).toBe(1)
+    const firstRef = viewStore.dir
+
+    // Repeating the same directory (even case-insensitively with a new object) must be a no-op
+    viewStore.showDir({ kind: 'category', name: 'cats' })
+    await nextTick()
+    expect(changes).toBe(1)
+    expect(viewStore.dir).toBe(firstRef)
+
+    // Returning from tags page to the same directory must restore gallery page
+    viewStore.showTags()
+    expect(viewStore.page).toBe('tags')
+    viewStore.showDir({ kind: 'category', name: 'Cats' })
+    expect(viewStore.page).toBe('gallery')
+    expect(viewStore.view).toBe('dir')
+  })
+
+  it('resetFilters preserves items until atomic replacement, ignores stale querySeq, and clears items only when navigation load fails', async () => {
+    const viewStore = useViewStore()
+    const gallery = useGalleryStore()
+    const itemsA = [makeItem(1), makeItem(2), makeItem(3)]
+    const itemsB = [makeItem(10), makeItem(11), makeItem(12)]
+    const itemsC = [makeItem(20)]
+
+    mockApi.fetchGallery.mockResolvedValueOnce({ items: itemsA })
+    mockApi.fetchImageDetail.mockImplementation(async (id: number) => makeDetail(makeItem(id)))
+    await gallery.load()
+    gallery.selectOne(3) // index 2 in itemsA
+    gallery.q = 'cat'
+    gallery.onlyR18 = true
+    gallery.tagIds = [5]
+    gallery.dirs = [{ kind: 'category', name: 'Cats' }]
+    gallery.more = { fmt: ['PNG'] }
+
+    const prevKey = gallery.queryKey
+    viewStore.show('recent')
+    gallery.resetFilters()
+
+    // Filters are reset immediately, while old items remain mounted until fetchGallery resolves
+    expect(gallery.q).toBe('')
+    expect(gallery.onlyR18).toBe(false)
+    expect(gallery.tagIds).toEqual([])
+    expect(gallery.dirs).toEqual([])
+    expect(gallery.more).toEqual({})
+    expect(gallery.loaded).toBe(false)
+    expect(gallery.items).toHaveLength(3)
+
+    // Race two directory loads: B is slower than C, so B must be discarded by querySeq
+    let resolveB!: (val: { items: GalleryItemVO[] }) => void
+    let resolveC!: (val: { items: GalleryItemVO[] }) => void
+    mockApi.fetchGallery
+      .mockImplementationOnce(() => new Promise((r) => { resolveB = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveC = r }))
+
+    const loadB = gallery.load()
+    viewStore.showDir({ kind: 'source', id: 2 })
+    gallery.resetFilters()
+    const loadC = gallery.load()
+
+    resolveC({ items: itemsC })
+    await loadC
+    expect(gallery.items.map((i) => i.imageId)).toEqual([20])
+    expect(gallery.queryKey).toBe(prevKey + 1)
+    expect(gallery.primary).toBe(20)
+
+    resolveB({ items: itemsB })
+    await loadB
+    expect(gallery.items.map((i) => i.imageId)).toEqual([20])
+
+    // Switching to another view resets selection to index 0 (not oldIndex from previous folder)
+    viewStore.show('all')
+    gallery.resetFilters()
+    mockApi.fetchGallery.mockResolvedValueOnce({ items: itemsB })
+    await gallery.load()
+    expect(gallery.items.map((i) => i.imageId)).toEqual([10, 11, 12])
+    expect(gallery.primary).toBe(10)
+
+    // Filter failure in loaded view preserves current items; navigation failure (!wasLoaded) clears items
+    mockApi.fetchGallery.mockRejectedValueOnce(new Error('filter boom'))
+    await gallery.load()
+    expect(gallery.items.map((i) => i.imageId)).toEqual([10, 11, 12])
+    expect(gallery.error).toBe('filter boom')
+
+    viewStore.show('r18')
+    gallery.resetFilters()
+    mockApi.fetchGallery.mockRejectedValueOnce(new Error('nav boom'))
+    await gallery.load()
+    expect(gallery.items).toEqual([])
+    expect(gallery.primary).toBeNull()
+    expect(gallery.error).toBe('nav boom')
   })
 })

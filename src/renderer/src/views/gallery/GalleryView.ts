@@ -1,4 +1,4 @@
-import { computed, defineComponent, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
 import { hasInteractiveModal } from '@/components/dialogs/modal'
 import NonoArt from '@/components/nono/NonoArt.vue'
@@ -28,6 +28,7 @@ export default defineComponent({
 
     const hasFilters = computed(() => gallery.onlyR18 || gallery.onlyHere || gallery.tagIds.length > 0 || gallery.dirs.length > 0 ||
       Object.values(gallery.more).some((values) => values?.length))
+    const hasActiveFilters = computed(() => Boolean(gallery.q.trim()) || hasFilters.value)
 
     const showUntaggedLink = computed(() => viewStore.view === 'all' && !gallery.q.trim() && !hasFilters.value &&
       library.overview?.counts.tagged === 0 && library.overview.counts.untagged > 0)
@@ -113,7 +114,43 @@ export default defineComponent({
     })
 
     const showUntagged = (): void => viewStore.show('untagged')
+    const clearFilters = (): void => {
+      gallery.resetFilters()
+      void gallery.load()
+    }
 
-    return { library, picker, gallery, viewStore, emptyText, deleteTitle, showUntaggedLink, showUntagged }
+    // 仅在切换视图导致右栏开合状态发生变化时重建 RightPanel 以跳过宽度过渡，同态切换保持挂载零闪烁
+    let prevPanelOpen = viewStore.panelOpen
+    const panelInstanceKey = ref(0)
+    watch(
+      () => viewStore.panelKey,
+      () => {
+        if (viewStore.panelOpen !== prevPanelOpen) {
+          panelInstanceKey.value += 1
+        }
+        prevPanelOpen = viewStore.panelOpen
+      },
+      { flush: 'sync' }
+    )
+    watch(
+      () => viewStore.panelOpen,
+      (open) => {
+        prevPanelOpen = open
+      }
+    )
+
+    return {
+      library,
+      picker,
+      gallery,
+      viewStore,
+      emptyText,
+      deleteTitle,
+      hasActiveFilters,
+      showUntaggedLink,
+      panelInstanceKey,
+      showUntagged,
+      clearFilters
+    }
   }
 })

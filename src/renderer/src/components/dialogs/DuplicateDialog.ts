@@ -4,6 +4,8 @@ import type { DuplicateGroupVO, DuplicateItemVO } from '@shared/api'
 import { thumbUrl } from '@/api/gallery'
 import GridScrollbar from '@/components/gallery/GridScrollbar.vue'
 import { formatDuplicateBytes, useDuplicatesStore } from '@/stores/duplicates'
+import { duplicateItemToGalleryItem, useViewerStore } from '@/stores/viewer'
+import { rectOfElement } from '@/utils/viewerMotion'
 
 export type DuplicateMetaTag = { kind: 'dim' | 'fmt' | 'size'; text: string }
 
@@ -26,6 +28,7 @@ export default defineComponent({
   components: { GridScrollbar },
   setup() {
     const store = useDuplicatesStore()
+    const viewer = useViewerStore()
     const {
       open,
       loading,
@@ -42,6 +45,7 @@ export default defineComponent({
     const bodyRef = ref<HTMLElement | null>(null)
     let downOnMask = false
 
+    const viewerOpen = computed(() => viewer.open)
     const totalItems = computed(() => groups.value.reduce((sum, g) => sum + g.items.length, 0))
     const scrollRevision = computed(
       () => `${open.value ? 1 : 0}:${loading.value ? 1 : 0}:${groups.value.length}:${totalItems.value}`
@@ -50,6 +54,18 @@ export default defineComponent({
     const close = (): void => {
       if (store.busy) return
       store.closeDialog()
+    }
+
+    const zoomItem = (g: DuplicateGroupVO, item: DuplicateItemVO, event?: MouseEvent): void => {
+      if (store.busy) return
+      const cardEl = (event?.currentTarget as Element | null)?.closest('.dup-dlg__item') ?? null
+      const items = g.items.map(duplicateItemToGalleryItem)
+      viewer.showDuplicateList(items, item.fileId, rectOfElement(cardEl))
+    }
+
+    const compareGroup = (g: DuplicateGroupVO): void => {
+      if (store.busy || g.items.length < 2) return
+      viewer.showDuplicateCompare(g.id, g.items.map(duplicateItemToGalleryItem))
     }
 
     const onMaskDown = (e: MouseEvent): void => {
@@ -64,7 +80,8 @@ export default defineComponent({
     }
 
     const onKey = (e: KeyboardEvent): void => {
-      if (store.open && !store.busy && e.key === 'Escape') {
+      if (!store.open || store.busy || viewer.open) return
+      if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
         close()
@@ -90,6 +107,7 @@ export default defineComponent({
 
     return {
       open,
+      viewerOpen,
       loading,
       busy,
       error,
@@ -105,6 +123,8 @@ export default defineComponent({
       isGroupSelected: (g: DuplicateGroupVO): boolean => store.isGroupSelected(g),
       toggleGroup: (g: DuplicateGroupVO): void => store.toggleGroup(g),
       toggleItem: (g: DuplicateGroupVO, item: DuplicateItemVO): void => store.toggleItem(g, item),
+      zoomItem,
+      compareGroup,
       rescan: (): Promise<void> => store.rescan(),
       cleanSelected: (): Promise<void> => store.cleanSelected(),
       cleanAll: (): Promise<void> => store.cleanAll(),

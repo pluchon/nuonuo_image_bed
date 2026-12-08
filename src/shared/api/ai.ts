@@ -40,6 +40,8 @@ export const AI_IPC_CHANNELS = {
   assistPrompt: 'assist:prompt',
   assistImport: 'assist:import',
   suggestionDecideMany: 'suggestion:decideMany',
+  suggestionRetargetDir: 'suggestion:retargetDir',
+  suggestionRecomputeDirs: 'suggestion:recomputeDirs',
   ratingProgress: 'rating:progress',
   organizeState: 'organize:state',
   organizeEstimate: 'organize:estimate',
@@ -293,6 +295,14 @@ export interface AiSuggestionVO {
   origin: 'NONO' | 'EXTERNAL'
   // 放进类目录时：目录现在还不存在，采用时新建
   isNew?: boolean
+  // 原目标多级目录或既定目录已不存在，需要用户重新选目录
+  missing?: boolean
+}
+
+export interface RecomputeDirsResultVO {
+  updated: number
+  added: number
+  unchanged: number
 }
 
 // 多张图的建议一起采用或不要的结果

@@ -211,3 +211,51 @@ export async function findPendingSummary(): Promise<Map<number, { firstId: numbe
   )
   return new Map(res.rows.map((r) => [Number(r.image_id), { firstId: Number(r.first_id), dir: r.target?.dir ?? null, existing: r.target?.existing === true }]))
 }
+
+// 批量修改多张图片仍处于 PENDING 的“放进类目录”建议目标
+export async function retargetPendingOrganizeDir(imageIds: number[], dir: string, existing: boolean): Promise<number> {
+  if (imageIds.length === 0) return 0
+  const { pg } = getDatabase()
+  const payload = JSON.stringify({ dir, ...(existing ? { existing: true } : {}) })
+  const res = await pg.query(
+    `UPDATE image_ai_result
+        SET result = $2::jsonb
+      WHERE image_id = ANY($1::bigint[])
+        AND delete_state = 0
+        AND kind = 'ORGANIZE'
+        AND field_status->>'dir' = 'PENDING'`,
+    [imageIds, payload]
+  )
+  return res.rowCount ?? 0
+}
+
+// 列出所有非 R-18 图片仍处于 PENDING 的“放进类目录”建议行（用于按现行目录本地重算）
+export async function findPendingOrganizeDirRows(): Promise<Array<{ id: number; imageId: number; dir: string; existing: boolean }>> {
+  const { pg } = getDatabase()
+  const res = await pg.query<{ id: number; image_id: number; dir: string | null; existing: boolean | null }>(
+    `SELECT a.id, a.image_id, a.result->>'dir' AS dir, coalesce((a.result->>'existing')::boolean, false) AS existing
+       FROM image_ai_result a
+       JOIN image i ON i.id = a.image_id
+      WHERE a.delete_state = 0
+        AND i.delete_state = 0
+        AND i.is_r18 = false
+        AND a.kind = 'ORGANIZE'
+        AND a.field_status->>'dir' = 'PENDING'
+      ORDER BY a.id ASC`
+  )
+  return res.rows.map((r) => ({
+    id: Number(r.id),
+    imageId: Number(r.image_id),
+    dir: r.dir ?? '',
+    existing: Boolean(r.existing)
+  }))
+}
+
+// 更新单条“放进类目录”建议的目标路径与 existing 标记
+export async function updateOrganizeResultDir(id: number, dir: string, existing: boolean): Promise<void> {
+  const { db } = getDatabase()
+  await db
+    .update(imageAiResult)
+    .set({ result: { dir, ...(existing ? { existing: true } : {}) } })
+    .where(eq(imageAiResult.id, id))
+}

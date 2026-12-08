@@ -153,6 +153,8 @@
       top: 38px;
       left: -1px;
       right: -1px;
+      max-height: 200px;
+      overflow-y: auto;
     }
   }
 
@@ -208,7 +210,8 @@
     text-align: left;
     cursor: pointer;
 
-    &:hover {
+    &:hover,
+    &--active {
       background: color-mix(in srgb, var(--a) 10%, transparent);
     }
   }

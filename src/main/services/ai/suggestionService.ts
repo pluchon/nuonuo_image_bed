@@ -13,7 +13,7 @@ import { categoryPathIndex } from '../fileOps/categoryPaths'
 import { copyImages } from '../fileOps/transferService'
 import { getDatabase } from '../../db/client'
 import { findImageBrief, findTagNamesOf, findVocabulary } from '../../repositories/aiSearchRepository'
-import { allowedLookImages, findLookInfo, findResultsOf, saveExternalResult, LOOK_CONTENT_REJECTED, updateFieldStatus, updateSource, type FieldState } from '../../repositories/aiResultRepository'
+import { allowedLookImages, findLookInfo, findResultsOf, retargetPendingOrganizeDir, saveExternalResult, LOOK_CONTENT_REJECTED, updateFieldStatus, updateSource, type FieldState } from '../../repositories/aiResultRepository'
 import { findLatestProfile } from '../../repositories/aiProfileRepository'
 import { updateR18 } from '../../repositories/imageRepository'
 import { findCategories } from '../../repositories/tagRepository'
@@ -55,7 +55,11 @@ export async function listSuggestions(imageId: number): Promise<AiSuggestionVO[]
       const item = out[dir]
       const known = categoryPathIndex(await categoryPaths()).get(item.value.replaceAll('/', '\\').toLowerCase())
       if (known) item.value = known
-      item.isNew = item.isNew !== false && !known && !/[\\/]/.test(item.value)
+      const isNew = item.isNew !== false && !known && !/[\\/]/.test(item.value)
+      item.isNew = isNew
+      if (!known && !isNew) {
+        item.missing = true
+      }
     }
   }
   // 按名字、标签、角色、作品、出处、放进类目录的顺序
@@ -212,6 +216,34 @@ export async function acceptAllSuggestions(imageId: number, overrides?: Record<s
     throw firstError
   }
   return listSuggestions(imageId)
+}
+
+// 批量修改一组图片仍处于待确认状态的“放进类目录”目标
+export async function retargetSuggestionDir(rawIds: unknown, rawDir: unknown): Promise<number> {
+  if (
+    !Array.isArray(rawIds) ||
+    rawIds.length === 0 ||
+    rawIds.length > 10_000 ||
+    rawIds.some((v) => !Number.isInteger(v) || v <= 0)
+  ) {
+    throw new BizError('BAD_REQUEST', '图片列表不对')
+  }
+  if (typeof rawDir !== 'string') {
+    throw new BizError('BAD_REQUEST', '目录路径不对')
+  }
+  const ids = [...new Set(rawIds as number[])]
+  const normalized = validateOverride('dir', rawDir)
+  const known = categoryPathIndex(await categoryPaths(true)).get(normalized.toLowerCase())
+  if (!known && /[\\/]/.test(normalized)) {
+    throw new BizError('NOT_FOUND', '目标类目录不存在，请先新建或选择已有目录')
+  }
+  const targetDir = known ?? normalized
+  const isExisting = Boolean(known)
+  const updated = await retargetPendingOrganizeDir(ids, targetDir, isExisting)
+  if (updated > 0) {
+    bumpLibraryVersion()
+  }
+  return updated
 }
 
 // 多张图的建议一起采用或不要（一组、多选、键盘快审）：放进同一个类目录的合成一次复制；

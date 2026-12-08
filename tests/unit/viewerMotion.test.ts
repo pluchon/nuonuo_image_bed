@@ -67,6 +67,9 @@ vi.mock('@/utils/gridLayout', () => ({
   ROW_HEIGHTS: [110, 140, 180, 230, 300]
 }))
 
+const selectionModule = '../../src/renderer/src/utils/gallerySelection.ts'
+vi.mock('@/utils/gallerySelection', async () => await import(selectionModule))
+
 vi.mock('@/theme/tagPalette', () => ({
   tagColor: () => ({ bg: '', ink: '', line: '', dot: '' })
 }))

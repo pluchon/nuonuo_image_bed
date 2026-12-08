@@ -74,9 +74,13 @@ export async function enqueueOrganizeLooks<T>(
   })
 }
 
-// 要整理的图：非 R-18、没删、还不在任何类目录里、也还没有待确认的“放进类目录”建议；带上它们的词
-export async function findOrganizeTerms(): Promise<OrganizeTerms[]> {
+// 要整理的图：非 R-18、没删、还不在任何类目录里；默认排除已有待确认“放进类目录”建议的图（重算时可包含）
+export async function findOrganizeTerms(includePending = false): Promise<OrganizeTerms[]> {
   const { pg } = getDatabase()
+  const pendingFilter = includePending
+    ? ''
+    : `AND NOT EXISTS (SELECT 1 FROM image_ai_result a WHERE a.image_id = i.id AND a.delete_state = 0 AND a.kind = 'ORGANIZE'
+                         AND a.field_status->>'dir' = 'PENDING')`
   const res = await pg.query<{ image_id: number; kind: string; name: string }>(
     `WITH todo AS (
        SELECT i.id FROM image i
@@ -84,8 +88,7 @@ export async function findOrganizeTerms(): Promise<OrganizeTerms[]> {
          AND EXISTS (SELECT 1 FROM image_file f WHERE f.image_id = i.id AND f.delete_state = 0 AND f.status = 'NORMAL')
          AND NOT EXISTS (SELECT 1 FROM image_file f JOIN library_root r ON r.id = f.root_id
                          WHERE f.image_id = i.id AND f.delete_state = 0 AND f.status = 'NORMAL' AND r.delete_state = 0 AND r.kind = 'CATEGORY')
-         AND NOT EXISTS (SELECT 1 FROM image_ai_result a WHERE a.image_id = i.id AND a.delete_state = 0 AND a.kind = 'ORGANIZE'
-                         AND a.field_status->>'dir' = 'PENDING')
+         ${pendingFilter}
      )
      SELECT it.image_id, CASE c.name WHEN '角色' THEN 'who' WHEN '作品' THEN 'work' ELSE 'tag' END AS kind, t.name
        FROM image_tag it JOIN tag t ON t.id = it.tag_id AND t.delete_state = 0 JOIN tag_category c ON c.id = t.category_id

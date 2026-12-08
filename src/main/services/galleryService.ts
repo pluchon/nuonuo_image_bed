@@ -95,7 +95,9 @@ async function withAiOrder(items: GalleryItemVO[]): Promise<GalleryItemVO[]> {
     const target = summary.get(item.imageId)
     const dir = target?.dir
     const known = dir ? existing.get(dir.replaceAll('/', '\\').toLowerCase()) : null
-    item.aiDir = dir ? { name: known ?? dir, isNew: !target?.existing && !known && !/[\\/]/.test(dir) } : null
+    const isNew = dir ? !target?.existing && !known && !/[\\/]/.test(dir) : false
+    const missing = dir ? !known && !isNew : false
+    item.aiDir = dir ? { name: known ?? dir, isNew, ...(missing ? { missing: true } : {}) } : null
   }
   const first = (id: number): number => summary.get(id)?.firstId ?? Number.MAX_SAFE_INTEGER
   // 同一个目标目录的排在一起（界面按目录分组），组按组里最早的建议排

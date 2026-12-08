@@ -499,6 +499,34 @@
     }
   }
 
+  &__recompute {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 10px 0 6px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--a-ink);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 0.15s, opacity 0.15s;
+
+    &:hover:not(:disabled) {
+      background: var(--a08);
+    }
+
+    &:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+  }
+
   &__box {
     width: 16px;
     height: 16px;

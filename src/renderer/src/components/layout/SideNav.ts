@@ -1,7 +1,7 @@
 import { computed, defineComponent, nextTick, watch } from 'vue'
 import type { DirNodeVO, FolderRefDTO, SourceRootVO } from '@shared/api'
 import { DIR_NAME_MAX } from '@shared/api'
-import { charCount, folderKey, toDirRef, useFoldersStore } from '@/stores/folders'
+import { charCount, folderKey, MAX_TREE_RENDER_DEPTH, toDirRef, useFoldersStore } from '@/stores/folders'
 import { useGalleryStore } from '@/stores/gallery'
 import { useLibraryStore } from '@/stores/library'
 import { usePickerStore } from '@/stores/picker'
@@ -68,10 +68,10 @@ export interface NavSection {
 
 // 连线的颜色和粗细
 const LINE_LEFT = 11
-const LINE_STEP = 14
+const LINE_STEP = 16
 
-// 一行的连线：前面每一层还没结束的竖线，加上自己这一层的拐角（不是最后一个时拐角下面接着竖线）
-function guidesOf(depth: number, cont: boolean[], isLast: boolean): Guide[] {
+// 一行的连线：前面每一层还没结束的竖线，加上自己这一层的拐角（紧贴展开箭头或目录内容）
+function guidesOf(depth: number, cont: boolean[], isLast: boolean, hasChildren = false): Guide[] {
   const g: Guide[] = []
   for (let level = 0; level < depth - 1; level++) {
     if (cont[level]) {
@@ -80,7 +80,8 @@ function guidesOf(depth: number, cont: boolean[], isLast: boolean): Guide[] {
   }
   if (depth > 0) {
     const x = `${LINE_LEFT + LINE_STEP * (depth - 1)}px`
-    g.push({ left: x, top: '-2px', height: '18px', width: '5px', bottom: true, radius: '0 0 0 5px' })
+    const elbowWidth = hasChildren ? '8px' : '10px'
+    g.push({ left: x, top: '-2px', height: '18px', width: elbowWidth, bottom: true, radius: '0 0 0 5px' })
     if (!isLast) {
       g.push({ left: x, top: '14px', height: '20px', width: '0px', bottom: false, radius: '0' })
     }
@@ -88,7 +89,7 @@ function guidesOf(depth: number, cont: boolean[], isLast: boolean): Guide[] {
   return g
 }
 
-// 侧栏：图库、源目录、类目录、整理四张玻璃卡片（照原型 navSections）；源目录和类目录是可展开的树
+// 侧栏：图库、源目录、类目录、整理、AI 玻璃卡片；源目录和类目录是可展开的树
 export default defineComponent({
   name: 'SideNav',
   setup() {
@@ -158,8 +159,9 @@ export default defineComponent({
         isLast: boolean
       ): void => {
         const key = folderKey(ref)
-        const expanded = folders.isOpen(ref)
-        const guides = guidesOf(depth, cont, isLast)
+        const canExpand = depth < MAX_TREE_RENDER_DEPTH - 1
+        const expanded = canExpand && folders.isOpen(ref)
+        const guides = guidesOf(depth, cont, isLast, hasChildren)
         const edit = folders.edit
         if (edit?.mode === 'rename' && folderKey(edit.ref) === key) {
           out.push(editRow(`edit:${key}`, depth, guides, kind))
@@ -180,6 +182,9 @@ export default defineComponent({
               dirTarget: toDirRef(ref)
             })
           )
+        }
+        if (!canExpand) {
+          return
         }
         const kids: DirNodeVO[] = expanded ? folders.childrenOf(ref) : []
         const childCont = depth >= 1 ? [...cont, !isLast] : []
@@ -260,6 +265,16 @@ export default defineComponent({
       { title: 'AI', dot: '#5B8DEF', add: null, rows: aiRows.value, hint: '' }
     ])
 
+    const itemStyle = (row: NavRow): Record<string, string> | undefined => {
+      if (!row.depth) {
+        return undefined
+      }
+      if (row.hasChildren) {
+        return { marginLeft: `${row.depth * LINE_STEP}px` }
+      }
+      return { marginLeft: `${row.depth * LINE_STEP + 6}px`, paddingLeft: '0px' }
+    }
+
     // 选中状态和点击路由统一查表，避免切换视图/拖放时重建目录树
     const isActiveRow = (row: NavRow): boolean => {
       if (row.pageTarget) {
@@ -288,7 +303,19 @@ export default defineComponent({
       } else if (row.viewTarget) {
         viewStore.show(row.viewTarget)
       } else if (row.dirTarget) {
-        viewStore.showDir(row.dirTarget)
+        const active = isActiveRow(row)
+        if (row.tree && row.hasChildren && row.ref) {
+          if (active) {
+            void folders.toggle(row.ref)
+            return
+          }
+          viewStore.showDir(row.dirTarget)
+          void folders.expand(row.ref)
+          return
+        }
+        if (!active) {
+          viewStore.showDir(row.dirTarget)
+        }
       }
     }
 
@@ -354,6 +381,7 @@ export default defineComponent({
 
     // 拖放：只有源目录（含子文件夹）接收；直接拖是复制，按住 Ctrl 是移动
     const dropOk = (row: NavRow): boolean => row.ref?.kind === 'source' && gallery.dragging.length > 0
+
     const onDragOver = (row: NavRow, e: DragEvent): void => {
       if (!dropOk(row)) {
         return
@@ -364,7 +392,7 @@ export default defineComponent({
       }
       gallery.dropKey = row.key
     }
-    const onDragLeave = (row: NavRow): void => {
+    const onDragLeave = (row: NavRow, _e?: DragEvent): void => {
       if (gallery.dropKey === row.key) {
         gallery.dropKey = null
       }
@@ -388,6 +416,7 @@ export default defineComponent({
       gallery,
       maxName: DIR_NAME_MAX,
       draftLen,
+      itemStyle,
       isActiveRow,
       onRowClick,
       onToggle,

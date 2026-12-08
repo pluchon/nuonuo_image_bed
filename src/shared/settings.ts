@@ -74,7 +74,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   panelClarity: 40,
   groupByMonth: true,
   autostart: false,
-  closeAction: 'quit',
+  closeAction: 'tray',
   confirmDelete: true,
   r18Blur: true,
   defaultSort: 'new',

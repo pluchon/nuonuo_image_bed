@@ -37,6 +37,8 @@ export default defineComponent({
     const detail = computed<ImageDetailVO | null>(() =>
       gallery.detail && gallery.detail.imageId === gallery.primary ? gallery.detail : null
     )
+    // 顶部预览区优先用已就绪详情，否则直接兜底使用网格已有的 primaryItem，切图零黑闪
+    const previewItem = computed(() => detail.value ?? gallery.primaryItem ?? null)
     // 显示的那个位置：网格里代表这张图的位置
     const location = computed<ImageLocationVO | undefined>(() => {
       const d = detail.value
@@ -46,6 +48,7 @@ export default defineComponent({
       const fileId = gallery.primaryItem?.fileId
       return d.locations.find((l) => l.fileId === fileId) ?? d.locations[0]
     })
+    const previewOffline = computed(() => Boolean(location.value?.offline ?? gallery.primaryItem?.offline))
     const categoryLocations = computed<ImageLocationVO[]>(() =>
       detail.value?.locations.filter((l) => l.rootKind === 'CATEGORY') ?? []
     )
@@ -229,6 +232,8 @@ export default defineComponent({
       transfer,
       canTransfer,
       detail,
+      previewItem,
+      previewOffline,
       location,
       categoryLocations,
       sourceLocations,

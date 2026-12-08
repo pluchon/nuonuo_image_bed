@@ -101,6 +101,14 @@ describe('设置读写（PGlite）', () => {
     expect((await getSettings()).cleanupSourceAfterArchive).toBe(true)
   })
 
+  it('closeAction 默认为 tray，可校验并持久化为 quit', async () => {
+    expect(DEFAULT_SETTINGS.closeAction).toBe('tray')
+    expect(validateSettingsPatch({ closeAction: 'quit' })).toEqual({ closeAction: 'quit' })
+    const updated = await updateSettings({ closeAction: 'quit' })
+    expect(updated.closeAction).toBe('quit')
+    expect((await getSettings()).closeAction).toBe('quit')
+  })
+
   it('关掉再打开后设置还在', async () => {
     await closeDatabase()
     await openDatabase(join(dir, 'pgdata'), MIGRATIONS)

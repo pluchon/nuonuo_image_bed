@@ -1,33 +1,59 @@
-import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { AiSuggestionVO, GalleryItemVO } from '@shared/api'
 import { setImagesR18 } from '@/api/edit'
 import { copyImageToClipboard } from '@/api/files'
-import { openFileWithDefault, originalUrl } from '@/api/gallery'
+import { openFileWithDefault, originalUrl, showFileInFolder } from '@/api/gallery'
+import { fetchSuggestions } from '@/api/look'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
+import { useDuplicatesStore } from '@/stores/duplicates'
 import { useGalleryStore } from '@/stores/gallery'
 import { useLibraryStore } from '@/stores/library'
 import { useSettingsStore } from '@/stores/settings'
+import { useSuggestStore } from '@/stores/suggest'
+import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
+import { useTransferStore } from '@/stores/transfer'
 import { useViewStore } from '@/stores/view'
-import { useViewerStore } from '@/stores/viewer'
+import { resolveViewerBarActions, useViewerStore, type ViewerActionId } from '@/stores/viewer'
+import { ICON } from '@/theme/icons'
 import { canShowOriginal, fitScale } from '@/utils/viewerMath'
 import { computeViewerFlip, findThumbnailRect, prefersReducedMotion, type RectBox } from '@/utils/viewerMotion'
+import ViewerHeaderTags from './ViewerHeaderTags.vue'
 import { resolveItemSource, resolvePlaceholder, resolveThumbNote, useViewerCompare, type ViewerSource } from './useViewerCompare'
 import { useViewerZoomPan } from './useViewerZoomPan'
 
-// 标题最多显示几个字
-const TITLE_MAX = 15
+type PendingViewerDelete =
+  | { kind: 'gallery'; imageId: number }
+  | { kind: 'list'; imageId: number }
+  | { kind: 'duplicate'; fileId: number }
 
-// 大图查看（照原型 viewer）：斜纹外框的白卡片，标题 + 关闭；舞台里整张图适应窗口显示，两侧上一张 / 下一张；
-// 下面左边缩放（缩小、百分比、放大、适应窗口、原始大小），右边旋转、水平翻转、还原。
-// 放大后按住左键拖动平移，Ctrl + 滚轮缩放，缩回 100% 及以下自动回中；← / → 换图，Esc 关闭；支持双图并排同步缩放对比
+type HeaderTagItem = { key: string; label: string; bg: string; ink: string; dot?: string }
+
+function hasBlockingModal(): boolean {
+  return [...document.querySelectorAll<HTMLElement>('[aria-modal="true"]')]
+    .some((dialog) => !dialog.closest('.viewer') && getComputedStyle(dialog).pointerEvents !== 'none')
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  return Boolean(el?.closest('input, textarea, select') || el?.isContentEditable)
+}
+
+// 大图查看（照原型 viewer）：斜纹外框的白卡片，标题 + 计数 + 书签标签 + 关闭；舞台里整张图适应窗口显示，两侧上一张 / 下一张；
+// 底栏左侧按来源动态给出高频快捷操作（复制、删除固定右侧），右侧固定放缩与旋转/翻转/还原。
+// 放大后按住左键拖动平移，Ctrl + 滚轮缩放，缩回 100% 及以下自动回中；← / → 换图或翻页，Esc 关闭；支持 N 图并排同步缩放对比
 export default defineComponent({
   name: 'ImageViewer',
-  components: { ConfirmDialog },
+  components: { ConfirmDialog, ViewerHeaderTags },
   setup() {
     const viewer = useViewerStore()
     const gallery = useGalleryStore()
     const library = useLibraryStore()
     const settings = useSettingsStore()
+    const suggest = useSuggestStore()
+    const tagsStore = useTagsStore()
+    const transfer = useTransferStore()
+    const duplicates = useDuplicatesStore()
     const viewStore = useViewStore()
     const toast = useToastStore()
 
@@ -39,6 +65,10 @@ export default defineComponent({
     const originalFailed = ref(false)
     const thumbFailed = ref(false)
     const picReady = ref(false)
+
+    // 顶部 AI 建议标签状态（带请求序号防并发乱序）
+    const aiSuggestions = ref<AiSuggestionVO[]>([])
+    let aiTagsSeq = 0
 
     let r18Busy = false
     let activeAnim: Animation | null = null
@@ -77,8 +107,13 @@ export default defineComponent({
 
     const item = computed(() => viewer.currentItem)
     let getFitValue = (): number => 1
+    let getCompareFits = (): number[] => []
+    let getComparing = (): boolean => false
 
-    const zoomPan = useViewerZoomPan(() => getFitValue())
+    const zoomPan = useViewerZoomPan(() => getFitValue(), {
+      comparing: () => getComparing(),
+      fits: () => getCompareFits()
+    })
 
     const copyCurrentImage = async (): Promise<void> => {
       const it = item.value
@@ -117,20 +152,282 @@ export default defineComponent({
       }
     }
 
+    const pendingDelete = ref<PendingViewerDelete | null>(null)
+    const localDeleteBusy = ref(false)
+    const localActionBusy = ref(false)
+
+    const canDeleteDuplicateFile = (fileId: number): boolean =>
+      duplicates.groups.some((g) => g.items.some((i) => i.fileId === fileId) && g.items.length >= 2)
+
+    const executeDuplicateDelete = async (fileId: number): Promise<void> => {
+      await duplicates.cleanFileIds([fileId])
+      const stillInGroups = duplicates.groups.some((g) => g.items.some((i) => i.fileId === fileId))
+      if (!stillInGroups) {
+        viewer.reconcileDeletedFile(fileId)
+      }
+    }
+
+    const executeListDelete = async (imageId: number): Promise<void> => {
+      const hasQuery = Boolean(gallery.query())
+      await gallery.runDelete([imageId])
+      if (hasQuery && viewer.list) {
+        viewer.removeFromList(imageId)
+      }
+    }
+
+    const deleteTarget = async (target: GalleryItemVO): Promise<void> => {
+      if (target.offline) return
+      const isDuplicate = viewer.listSource === 'duplicate' || viewer.externalCompareSource === 'duplicate'
+      if (isDuplicate) {
+        if (!canDeleteDuplicateFile(target.fileId)) return
+        if (settings.values.confirmDelete) {
+          pendingDelete.value = { kind: 'duplicate', fileId: target.fileId }
+          return
+        }
+        await executeDuplicateDelete(target.fileId)
+        return
+      }
+      const inGallery = gallery.items.some((i) => i.imageId === target.imageId)
+      if (!viewer.list || (inGallery && viewStore.page === 'gallery')) {
+        if (settings.values.confirmDelete) {
+          pendingDelete.value = { kind: 'gallery', imageId: target.imageId }
+          return
+        }
+        gallery.selectOne(target.imageId)
+        await gallery.runDelete([target.imageId])
+        return
+      }
+      if (settings.values.confirmDelete) {
+        pendingDelete.value = { kind: 'list', imageId: target.imageId }
+        return
+      }
+      await executeListDelete(target.imageId)
+    }
+
+    // 在 useViewerCompare 之前注册捕获监听，确保删除/外部视图快捷键先于通用大图监听收敛
+    const onViewerCaptureKey = (e: KeyboardEvent): void => {
+      if (!viewer.open || hasBlockingModal() || isEditableTarget(e.target)) return
+      if (viewer.attachment || viewer.comparing || !item.value) return
+      if (e.key === 'Delete' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        if (viewer.listSource === 'assistant') return
+        if (!item.value.offline) void deleteTarget(item.value)
+        return
+      }
+      if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'r' && viewer.listSource === 'duplicate') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+      }
+    }
+    onMounted(() => window.addEventListener('keydown', onViewerCaptureKey, true))
+    onBeforeUnmount(() => window.removeEventListener('keydown', onViewerCaptureKey, true))
+
     const compare = useViewerCompare({
       viewer,
       gallery,
+      duplicates,
       settings,
       viewStore,
       item,
       stageW: zoomPan.stageW,
       stageH: zoomPan.stageH,
       rot: zoomPan.rot,
-      buildPicStyle: zoomPan.buildPicStyle,
+      buildPanePicStyle: zoomPan.buildPanePicStyle,
+      paneCursor: zoomPan.paneCursor,
+      syncPaneTransforms: zoomPan.syncPaneTransforms,
       zoomKeys: zoomPan.ZOOM_KEYS,
       copyCurrentImage,
       toggleR18
     })
+
+    const isAiSingleView = computed(
+      () =>
+        viewer.open &&
+        !compare.comparing.value &&
+        !viewer.attachment &&
+        !viewer.list &&
+        viewStore.page === 'gallery' &&
+        viewStore.view === 'ai' &&
+        item.value !== null
+    )
+
+    const loadAiHeaderTags = async (): Promise<void> => {
+      const seq = ++aiTagsSeq
+      if (!isAiSingleView.value || !item.value) {
+        aiSuggestions.value = []
+        return
+      }
+      const targetId = item.value.imageId
+      try {
+        const list = await fetchSuggestions(targetId)
+        if (seq !== aiTagsSeq || !isAiSingleView.value || item.value?.imageId !== targetId) {
+          return
+        }
+        aiSuggestions.value = list
+      } catch {
+        if (seq === aiTagsSeq) {
+          aiSuggestions.value = []
+        }
+      }
+    }
+
+    watch(
+      [isAiSingleView, () => item.value?.imageId, () => suggest.busy],
+      ([active, id, busy], [prevActive, prevId, prevBusy]) => {
+        if (!active || id === undefined) {
+          aiTagsSeq++
+          aiSuggestions.value = []
+          return
+        }
+        if (id !== prevId || active !== prevActive) {
+          aiSuggestions.value = []
+          void loadAiHeaderTags()
+          return
+        }
+        if (prevBusy && !busy) {
+          void loadAiHeaderTags()
+        }
+      },
+      { immediate: true }
+    )
+
+    const aiTagCategoryId = (kind: 'tag' | 'who' | 'work'): number | undefined => {
+      if (kind === 'who') {
+        return tagsStore.categories.find((c) => c.name === '角色')?.id ?? tagsStore.defaultCategoryId
+      }
+      if (kind === 'work') {
+        return tagsStore.categories.find((c) => c.name === '作品')?.id ?? tagsStore.defaultCategoryId
+      }
+      return tagsStore.defaultCategoryId
+    }
+
+    const headerTags = computed<HeaderTagItem[]>(() => {
+      const it = item.value
+      if (!viewer.open || compare.comparing.value || viewer.attachment || viewer.list || !it) {
+        return []
+      }
+      if (viewStore.page === 'gallery' && viewStore.view === 'ai') {
+        return aiSuggestions.value
+          .filter((s): s is AiSuggestionVO & { kind: 'tag' | 'who' | 'work' } =>
+            s.kind === 'tag' || s.kind === 'who' || s.kind === 'work'
+          )
+          .map((s) => {
+            const catId = aiTagCategoryId(s.kind)
+            const color = tagsStore.colorOf(catId ?? -1)
+            return {
+              key: s.key,
+              label: s.value,
+              bg: color.bg,
+              ink: color.ink,
+              dot: color.dot
+            }
+          })
+      }
+      if (gallery.detail?.imageId === it.imageId && gallery.detail.tags.length > 0) {
+        return gallery.detail.tags.map((t) => {
+          const color = tagsStore.colorOf(t.categoryId)
+          return {
+            key: String(t.id),
+            label: t.name,
+            bg: color.bg,
+            ink: color.ink,
+            dot: color.dot
+          }
+        })
+      }
+      return []
+    })
+
+    const confirmDeleteTitle = computed(() =>
+      pendingDelete.value?.kind === 'duplicate' ? '删除这份副本？' : '删除这张图？'
+    )
+    const deleteConfirmBusy = computed(
+      () => gallery.deleteBusy || duplicates.busy || localDeleteBusy.value
+    )
+
+    const onConfirmDelete = async (): Promise<void> => {
+      const pending = pendingDelete.value
+      if (!pending) {
+        await compare.onConfirmListDelete()
+        return
+      }
+      if (deleteConfirmBusy.value) return
+      localDeleteBusy.value = true
+      try {
+        if (pending.kind === 'duplicate') {
+          await executeDuplicateDelete(pending.fileId)
+        } else if (pending.kind === 'list') {
+          await executeListDelete(pending.imageId)
+        } else {
+          gallery.selectOne(pending.imageId)
+          await gallery.runDelete([pending.imageId])
+        }
+      } finally {
+        localDeleteBusy.value = false
+        pendingDelete.value = null
+      }
+    }
+
+    const onCancelDelete = (): void => {
+      pendingDelete.value = null
+      compare.onCancelListDelete()
+    }
+
+    const actionBusy = computed(
+      () => suggest.busy || duplicates.busy || gallery.deleteBusy || localActionBusy.value
+    )
+
+    const leftActions = computed(() =>
+      resolveViewerBarActions({
+        comparing: compare.comparing.value,
+        hasAttachment: Boolean(viewer.attachment),
+        listSource: viewer.listSource,
+        page: viewStore.page,
+        view: viewStore.view,
+        dirKind: viewStore.dir?.kind ?? null,
+        item: item.value,
+        duplicateDeletable: item.value ? canDeleteDuplicateFile(item.value.fileId) : false
+      })
+    )
+
+    const runLeftAction = async (id: ViewerActionId): Promise<void> => {
+      const it = item.value
+      if (!it || actionBusy.value) return
+      if (id === 'aiAcceptAll' || id === 'aiRejectAll') {
+        await suggest.decide([it.imageId], id === 'aiAcceptAll')
+        return
+      }
+      if (id === 'archive') {
+        if (gallery.multi || gallery.primary !== it.imageId) {
+          gallery.selectOne(it.imageId)
+        }
+        void transfer.open('archive')
+        return
+      }
+      if (id === 'copy') {
+        await copyCurrentImage()
+        return
+      }
+      if (id === 'r18' || id === 'unr18') {
+        await toggleR18()
+        return
+      }
+      if (id === 'locate') {
+        localActionBusy.value = true
+        try {
+          await showFileInFolder(it.fileId)
+        } catch (err) {
+          toast.show(err instanceof Error ? err.message : String(err), 'error')
+        } finally {
+          localActionBusy.value = false
+        }
+        return
+      }
+      if (id === 'delete') {
+        await deleteTarget(it)
+      }
+    }
 
     const fit = computed(() =>
       compare.comparing.value
@@ -138,6 +435,17 @@ export default defineComponent({
         : fitScale(natW.value, natH.value, zoomPan.stageW.value, zoomPan.stageH.value, zoomPan.rot.value)
     )
     getFitValue = () => fit.value
+    getCompareFits = () => compare.compareFits.value.fits
+    getComparing = () => compare.comparing.value
+
+    const compareStageStyle = computed(() =>
+      compare.comparing.value
+        ? {
+            '--compare-cols': String(compare.compareLayout.value.cols),
+            '--compare-rows': String(compare.compareLayout.value.rows)
+          }
+        : undefined
+    )
 
     const animateViewerDialog = (el: Element, origin: RectBox | null, entering: boolean): void => {
       if (prefersReducedMotion()) {
@@ -171,22 +479,32 @@ export default defineComponent({
     // 仅单参数 (el)：让 Vue 依据外层遮罩的 CSS opacity transitionend 收尾
     const onDialogEnter = (el: Element): void => {
       const isSingle = !compare.comparing.value && !viewer.attachment
-      const origin = isSingle ? (viewer.originRect ?? findThumbnailRect(viewer.currentId)) : null
+      const origin = isSingle
+        ? (viewer.originRect ?? (viewer.listSource !== 'duplicate' ? findThumbnailRect(viewer.currentId) : null))
+        : null
       animateViewerDialog(el, origin, true)
     }
 
     const onDialogLeave = (el: Element): void => {
-      const origin = viewer.lastClosedMode === 'single' && viewer.lastClosedId !== null ? findThumbnailRect(viewer.lastClosedId) : null
+      const origin =
+        viewer.lastClosedMode === 'single' && !viewer.lastClosedExternal && viewer.lastClosedId !== null
+          ? findThumbnailRect(viewer.lastClosedId)
+          : null
       animateViewerDialog(el, origin, false)
     }
 
     const multi = computed(() => !compare.comparing.value && viewer.items.length > 1)
     const title = computed(() =>
-      compare.comparing.value ? '并排对比' : Array.from(viewer.attachment?.name ?? item.value?.name ?? '').slice(0, TITLE_MAX).join('')
+      compare.comparing.value
+        ? (viewer.allCompareItems.length > 2 ? '多图对比' : '并排对比')
+        : (viewer.attachment?.name ?? item.value?.name ?? '')
     )
     const position = computed(() => {
       if (compare.comparing.value) return ''
-      const i = viewer.items.findIndex((x) => x.imageId === viewer.currentId)
+      const i =
+        viewer.currentFileId !== null
+          ? viewer.items.findIndex((x) => x.fileId === viewer.currentFileId)
+          : viewer.items.findIndex((x) => x.imageId === viewer.currentId)
       return i < 0 || viewer.items.length < 2 ? '' : `${i + 1} / ${viewer.items.length}`
     })
 
@@ -209,25 +527,27 @@ export default defineComponent({
     })
     const picStyle = computed(() => zoomPan.buildPicStyle(natW.value, natH.value, fit.value))
 
-    // 预读前后两张的原图，换图时基本不用等（只留最近的两张引用）
-    let preloads: HTMLImageElement[] = []
+    // 预读前后两张的原图，复用已解码缓存避免切回时闪烁
     const preloadNeighbors = (): void => {
       const list = viewer.items
-      const i = list.findIndex((x) => x.imageId === viewer.currentId)
+      const i =
+        viewer.currentFileId !== null
+          ? list.findIndex((x) => x.fileId === viewer.currentFileId)
+          : list.findIndex((x) => x.imageId === viewer.currentId)
       if (i < 0 || list.length < 2) return
-      preloads = [list[(i + 1) % list.length], list[(i - 1 + list.length) % list.length]]
-        .filter((x) => canShowOriginal(x.format))
-        .map((x) => {
-          const img = new Image()
-          img.decoding = 'async'
-          img.src = originalUrl(x.fileId, x.hash)
-          return img
-        })
+      for (const x of [list[(i + 1) % list.length], list[(i - 1 + list.length) % list.length]]) {
+        if (canShowOriginal(x.format)) {
+          compare.preloadImageUrl(originalUrl(x.fileId, x.hash))
+        }
+      }
     }
 
     const onLoad = (e: Event): void => {
       const img = e.target as HTMLImageElement
       picReady.value = true
+      if (source.value.src) {
+        compare.recordLoadedImage(source.value.src, img)
+      }
       if (source.value.kind === 'original') preloadNeighbors()
       if (source.value.kind === 'original' || !item.value?.width || !item.value?.height) {
         natW.value = img.naturalWidth
@@ -262,9 +582,16 @@ export default defineComponent({
 
     const resetSingleState = (): void => {
       zoomPan.resetView()
-      picReady.value = false
       originalFailed.value = false
       thumbFailed.value = false
+      const cached = compare.getCachedImage(resolveItemSource(item.value, false, false).src)
+      if (cached) {
+        picReady.value = true
+        natW.value = cached.w
+        natH.value = cached.h
+        return
+      }
+      picReady.value = false
       natW.value = item.value?.width ?? 0
       natH.value = item.value?.height ?? 0
     }
@@ -272,19 +599,34 @@ export default defineComponent({
     watch(
       () => viewer.seq,
       async () => {
-        resetSingleState()
-        compare.syncCompareSizes()
+        zoomPan.resetView()
+        if (!compare.comparing.value) {
+          resetSingleState()
+        }
         await nextTick()
         zoomPan.measure()
-        closeRef.value?.focus()
       }
     )
 
     // 单图下当前图因删除或取消 R-18 自动切到下一张时，重置视图与加载状态
     watch(
-      () => item.value?.imageId,
-      (id, prevId) => {
-        if (id !== prevId && id !== undefined) resetSingleState()
+      () => [item.value?.imageId, item.value?.fileId] as const,
+      ([id, fileId], [prevId, prevFileId]) => {
+        if ((id !== prevId || fileId !== prevFileId) && id !== undefined) resetSingleState()
+      }
+    )
+
+    watch(
+      () => viewer.open,
+      async (isOpen, wasOpen) => {
+        if (!isOpen) {
+          pendingDelete.value = null
+          return
+        }
+        if (!wasOpen) {
+          await nextTick()
+          closeRef.value?.focus()
+        }
       }
     )
 
@@ -295,12 +637,12 @@ export default defineComponent({
 
     onBeforeUnmount(() => {
       cancelActiveAnim()
-      preloads = []
     })
 
     return {
       ...zoomPan,
       ...compare,
+      deleteTarget,
       viewer,
       gallery,
       viewStore,
@@ -308,12 +650,25 @@ export default defineComponent({
       multi,
       title,
       position,
+      headerTags,
+      compareStageStyle,
       source,
       placeholder,
       picReady,
       note,
       picStyle,
       closeRef,
+      leftActions,
+      actionBusy,
+      pendingDelete,
+      confirmDeleteTitle,
+      deleteConfirmBusy,
+      lockIcon: ICON.lock,
+      folderIcon: ICON.folder,
+      heartFolderIcon: ICON.heartFolder,
+      runLeftAction,
+      onConfirmDelete,
+      onCancelDelete,
       onLoad,
       onError,
       onMaskDown,

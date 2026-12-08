@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import type { AiSuggestionVO } from '@shared/api'
-import { acceptAllSuggestions, decideManySuggestions, decideSuggestion } from '@/api/look'
+import { acceptAllSuggestions, decideManySuggestions, decideSuggestion, recomputeSuggestionDirs, retargetSuggestionDir } from '@/api/look'
 import { useGalleryStore } from './gallery'
 import { useToastStore } from './toast'
 
@@ -38,6 +38,43 @@ export const useSuggestStore = defineStore('suggest', {
     // 单张图全部采用（可带各条行内编辑后的覆盖内容）
     acceptAll(imageId: number, overrides?: Record<string, string>): Promise<AiSuggestionVO[]> {
       return acceptAllSuggestions(imageId, overrides)
+    },
+    // 批量修改一组待确认“放进类目录”建议的目标目录
+    async retargetDir(imageIds: number[], dir: string): Promise<boolean> {
+      if (this.busy || imageIds.length === 0) {
+        return false
+      }
+      const toast = useToastStore()
+      this.busy = true
+      try {
+        const updated = await retargetSuggestionDir(imageIds, dir)
+        await useGalleryStore().afterEdit()
+        toast.show(updated > 0 ? `已将 ${updated} 张的建议目录改为「${dir}」` : '没有可修改的目录建议')
+        return updated > 0
+      } catch (err) {
+        toast.show(err instanceof Error ? err.message : String(err), 'error')
+        return false
+      } finally {
+        this.busy = false
+      }
+    },
+    // 0 token 按现行类目录树本地重算全部待确认目录建议
+    async recomputeDirs(): Promise<void> {
+      if (this.busy) {
+        return
+      }
+      const toast = useToastStore()
+      this.busy = true
+      try {
+        const res = await recomputeSuggestionDirs()
+        await useGalleryStore().afterEdit()
+        const changed = res.updated + res.added
+        toast.show(changed > 0 ? `已按现行目录对齐 ${changed} 条建议` : '所有目录建议均已是最新')
+      } catch (err) {
+        toast.show(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        this.busy = false
+      }
     }
   }
 })

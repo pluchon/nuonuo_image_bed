@@ -8,6 +8,13 @@ import { useScanStore } from './scan'
 import { useToastStore } from './toast'
 import { dirWithin, toFolderRef, useViewStore, type DirRef } from './view'
 
+// 每次点击展开只展开 1 层直接子目录，避免深层子树一次全部展开
+export const EXPAND_STEP_DEPTH = 1
+// 侧栏目录树最大渲染深度（0..5 共 6 层）
+export const MAX_TREE_RENDER_DEPTH = 6
+// 刷新展开目录树时的最大并发 IPC 请求数
+export const REFRESH_CONCURRENCY = 4
+
 // 错误信息
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -26,6 +33,34 @@ function plain(ref: FolderRefDTO): FolderRefDTO {
 // 目录引用的比较键（不区分大小写）
 export function folderKey(ref: FolderRefDTO): string {
   return ref.kind === 'source' ? `s:${ref.id}:${ref.sub.toLowerCase()}` : `c:${ref.path.toLowerCase()}`
+}
+
+// 计算某个键对应的所有子孙键前缀（源目录根为 s:id:，其余在末尾补反斜杠）
+function keyPrefix(base: string): string {
+  return base.endsWith(':') ? base : `${base}\\`
+}
+
+// 判断 openMap 中的某个展开目录是否从顶层到直接父级都保持展开可见（过滤父级已收起的孤立子孙）
+export function isDescendantOpenVisible(openMap: Record<string, FolderRefDTO>, ref: FolderRefDTO): boolean {
+  if (!openMap[folderKey(ref)]) {
+    return false
+  }
+  const rel = ref.kind === 'source' ? ref.sub : ref.path
+  if (!rel) {
+    return ref.kind === 'source'
+  }
+  const buildRef = (sub: string): FolderRefDTO =>
+    ref.kind === 'source' ? { kind: 'source', id: ref.id, sub } : { kind: 'category', path: sub }
+  if (ref.kind === 'source' && !openMap[folderKey(buildRef(''))]) {
+    return false
+  }
+  const parts = rel.split('\\').filter(Boolean)
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!openMap[folderKey(buildRef(parts.slice(0, i + 1).join('\\')))]) {
+      return false
+    }
+  }
+  return true
 }
 
 // 目录引用换成视图里的目录
@@ -83,29 +118,41 @@ export const useFoldersStore = defineStore('folders', {
         useToastStore().show(errText(err), 'error')
       }
     },
+    // 收起某个目录时同时清理其下所有子孙展开键，避免父级重新展开时把深层子树整棵带出
+    collapseSubtree(ref: FolderRefDTO): void {
+      const base = folderKey(ref)
+      const prefix = keyPrefix(base)
+      for (const key of Object.keys(this.open)) {
+        if (key === base || key.startsWith(prefix)) {
+          delete this.open[key]
+        }
+      }
+    },
     // 展开 / 收起
     async toggle(ref: FolderRefDTO): Promise<void> {
       const key = folderKey(ref)
       if (this.open[key]) {
-        delete this.open[key]
+        this.collapseSubtree(ref)
         return
       }
       await this.expand(ref)
     },
-    // 展开并读子目录
+    // 展开并只读取 1 层直接子目录（EXPAND_STEP_DEPTH = 1）
     async expand(ref: FolderRefDTO): Promise<void> {
       this.open[folderKey(ref)] = plain(ref)
       await this.load(ref)
     },
-    // 目录有变化（新建、改名、删除、扫描完）后重新读所有展开着的目录
+    // 目录有变化（新建、改名、删除、扫描完）后按并发上限重新读所有当前可见的展开目录
     async refresh(): Promise<void> {
-      await Promise.all(Object.values(this.open).map((ref) => this.load(ref)))
+      const targets = Object.values(this.open).filter((ref) => isDescendantOpenVisible(this.open, ref))
+      for (let i = 0; i < targets.length; i += REFRESH_CONCURRENCY) {
+        await Promise.all(targets.slice(i, i + REFRESH_CONCURRENCY).map((ref) => this.load(ref)))
+      }
     },
     // 某个目录改名或删掉后，它和它下面的展开状态、缓存都不再有效
     forgetUnder(ref: FolderRefDTO): void {
       const base = folderKey(ref)
-      // 整个源目录（子路径为空）时它下面所有的键都以 “s:id:” 开头
-      const prefix = base.endsWith(':') ? base : `${base}\\`
+      const prefix = keyPrefix(base)
       for (const key of [...Object.keys(this.open), ...Object.keys(this.kids)]) {
         if (key === base || key.startsWith(prefix)) {
           delete this.open[key]

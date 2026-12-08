@@ -170,6 +170,7 @@ describe('第一阶段：数据隔离、设置、图库打不开', () => {
     await expect.poll(state).toMatchObject({ min: true })
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore())
 
+    await page.evaluate(() => window.api.settings.update({ closeAction: 'quit' }))
     const exited = new Promise<void>((done) => app.process().once('exit', () => done()))
     await page.click('.title-bar__win--close')
     await exited

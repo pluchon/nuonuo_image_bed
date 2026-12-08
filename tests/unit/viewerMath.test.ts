@@ -1,11 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import type { GalleryItemVO } from '@shared/api'
-import { actualZoom, canShowOriginal, clampZoom, fitScale, isSideways, zoomCeil } from '../../src/renderer/src/utils/viewerMath'
+import {
+  actualZoom,
+  canShowOriginal,
+  clampZoom,
+  fitScale,
+  isSideways,
+  stepZoom,
+  ZOOM_HARD_MAX,
+  ZOOM_MIN,
+  zoomCeil
+} from '../../src/renderer/src/utils/viewerMath'
 
 vi.mock('@/api/gallery', () => ({
   fetchGallery: vi.fn(),
-  fetchImageDetail: vi.fn().mockResolvedValue(null)
+  fetchImageDetail: vi.fn().mockResolvedValue(null),
+  deleteImageFiles: vi.fn(),
+  findDuplicates: vi.fn()
 }))
 
 vi.mock('@/api/edit', () => ({
@@ -60,6 +72,9 @@ vi.mock('@/utils/gridLayout', () => ({
   ROW_HEIGHTS: [110, 140, 180, 230, 300]
 }))
 
+const selectionModule = '../../src/renderer/src/utils/gallerySelection.ts'
+vi.mock('@/utils/gallerySelection', async () => await import(selectionModule))
+
 vi.mock('@/theme/tagPalette', () => ({
   tagColor: () => ({ bg: '', ink: '', line: '', dot: '' })
 }))
@@ -79,7 +94,7 @@ type GalleryStoreModule = {
 }
 
 type CompareReconcileResult =
-  | { mode: 'compare'; compareIds: [number, number] }
+  | { mode: 'compare'; compareIds: number[] }
   | { mode: 'single'; survivorId: number }
   | { mode: 'close' }
 
@@ -93,15 +108,15 @@ type ViewerStoreModule = {
     rot?: number
   ) => { left: number; right: number; shared: number }
   reconcileCompareIds: (
-    compareIds: readonly [number, number],
+    compareIds: readonly number[],
     items: ReadonlyArray<Pick<GalleryItemVO, 'imageId'>>
   ) => CompareReconcileResult
   useViewerStore: () => {
     open: boolean
     seq: number
-    compareIds: [number, number] | null
+    compareIds: number[] | null
     comparing: boolean
-    compareItems: [GalleryItemVO, GalleryItemVO] | null
+    compareItems: GalleryItemVO[] | null
     items: GalleryItemVO[]
     currentId: number | null
     show: (imageId?: number) => void
@@ -160,12 +175,53 @@ describe('大图缩放计算', () => {
   it('原始大小和缩放范围', () => {
     expect(actualZoom(0.25)).toBe(400)
     expect(actualZoom(1)).toBe(100)
-    // 原始大小超过 400% 的大图放宽上限
+    // 原始大小超过 400% 的大图放宽上限，并在极端超长/超高图上严格封顶
     expect(zoomCeil(0.1)).toBe(1000)
     expect(zoomCeil(0.5)).toBe(400)
+    expect(zoomCeil(0.02)).toBe(ZOOM_HARD_MAX)
+    expect(actualZoom(0)).toBe(100)
     expect(clampZoom(10, 0.5)).toBe(25)
     expect(clampZoom(900, 0.5)).toBe(400)
     expect(clampZoom(900, 0.1)).toBe(900)
+    expect(clampZoom(5000, 0.02)).toBe(ZOOM_HARD_MAX)
+  })
+
+  it('按比例缩放步进：灵敏跟手、经过 100% 吸附且严格受上下限约束', () => {
+    // 滚轮从 100% 放大：6 格内即可到达 400% 上限（之前固定 +10 需要 30 格）
+    let z = 100
+    for (let i = 0; i < 6; i++) {
+      z = stepZoom(z, 1, 0.5, 'wheel')
+    }
+    expect(z).toBe(400)
+    // 继续放大严格卡在上限
+    expect(stepZoom(400, 1, 0.5, 'wheel')).toBe(400)
+
+    // 快捷键 / 按钮从 100% 放大：5 步到达 400%
+    let kb = 100
+    for (let i = 0; i < 5; i++) {
+      kb = stepZoom(kb, 1, 0.5, 'button')
+    }
+    expect(kb).toBe(400)
+
+    // 高分辨率大图同样可达更高倍率但不突破硬上限
+    expect(stepZoom(ZOOM_HARD_MAX, 1, 0.01, 'wheel')).toBe(ZOOM_HARD_MAX)
+
+    // 缩小到下限并严格封底
+    let low = 100
+    for (let i = 0; i < 6; i++) {
+      low = stepZoom(low, -1, 0.5, 'wheel')
+    }
+    expect(low).toBe(ZOOM_MIN)
+    expect(stepZoom(ZOOM_MIN, -1, 0.5, 'wheel')).toBe(ZOOM_MIN)
+
+    // 从小倍率放大或高倍率缩小时经过 100% 自动吸附到 100%
+    expect(stepZoom(85, 1, 0.5, 'wheel')).toBe(100)
+    expect(stepZoom(115, -1, 0.5, 'button')).toBe(100)
+
+    // 快速滚轮多格（steps > 1）一次跳更大但依然受限于上下限
+    const fastUp = stepZoom(100, 1, 0.5, 'wheel', 3)
+    expect(fastUp).toBeGreaterThan(stepZoom(100, 1, 0.5, 'wheel', 1))
+    expect(fastUp).toBeLessThanOrEqual(400)
   })
 
   it('浏览器能直接显示的格式', () => {
@@ -216,7 +272,7 @@ describe('双图并排对比计算与状态收敛', () => {
     })
   })
 
-  it('useViewerStore：选中 2 张且未传 imageId 时进入对比，传 id 或非 2 张保持单图', () => {
+  it('useViewerStore：选中 >= 2 张且未传 imageId 时进入对比，传 id 或单选保持单图', () => {
     const gallery = useGalleryStore()
     const viewer = useViewerStore()
     gallery.items = [makeItem(1), makeItem(2), makeItem(3)]
@@ -241,11 +297,12 @@ describe('双图并排对比计算与状态收敛', () => {
     expect(viewer.compareIds).toBeNull()
     expect(viewer.currentId).toBe(2)
 
-    // 选中 3 张且未传 imageId 时不进入对比
+    // 选中 3 张且未传 imageId 时同样进入多图对比
     gallery.setMany([1, 2, 3], 3)
     viewer.show()
-    expect(viewer.comparing).toBe(false)
-    expect(viewer.currentId).toBe(3)
+    expect(viewer.comparing).toBe(true)
+    expect(viewer.compareIds).toHaveLength(3)
+    expect(viewer.currentId).toBeNull()
 
     // showList / showAttachment / close 均清空 compareIds
     gallery.setMany([1, 2], 1)

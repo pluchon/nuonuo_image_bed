@@ -7,7 +7,8 @@ import {
   ORGANIZE_TERMS_MAX,
   type OrganizeEstimateVO,
   type OrganizeFolderVO,
-  type OrganizeStateVO
+  type OrganizeStateVO,
+  type RecomputeDirsResultVO
 } from '@shared/api'
 import { parseAssistJson } from '@shared/assistJson'
 import { AI_SETTING_KEYS, BAILIAN_CONFIG, ORGANIZE_COST, readCloudCredentials } from '../../config/cloudConfig'
@@ -25,9 +26,11 @@ import {
   enqueueNewLookJobs,
   findOpenLookJobs,
   findOrganizeTerms,
+  findPendingOrganizeDirRows,
   enqueueOrganizeLooks,
   LOOK_BACKLOG_PRIORITY,
   insertOrganizeResults,
+  updateOrganizeResultDir,
   type OrganizeTerms
 } from '../../repositories/aiResultRepository'
 import { findVocabulary } from '../../repositories/aiSearchRepository'
@@ -427,6 +430,54 @@ export async function assignWithLocalRules(): Promise<number> {
     config?.onSuggested()
   }
   return n
+}
+
+// 0 token 按现行类目录树本地重算全部待确认的“放进类目录”建议
+export async function recomputePendingDirSuggestions(): Promise<RecomputeDirsResultVO> {
+  if (!isDatabaseOpen() || state.phase === 'ASSIGNING') {
+    return { updated: 0, added: 0, unchanged: 0 }
+  }
+  const existing = await categoryPaths(true)
+  const all = await findOrganizeTerms(true)
+  const pendingRows = await findPendingOrganizeDirRows()
+  if (existing.length === 0 || all.length === 0) {
+    return { updated: 0, added: 0, unchanged: pendingRows.length }
+  }
+  const rules = await buildLocalRules(all, existing, state.phase === 'FOLLOWING')
+  const matched = rules.length > 0 ? assignFolders(all, rules) : []
+  const matchedByImage = new Map(matched.map((m) => [m.imageId, m]))
+  const pendingByImage = new Map<number, (typeof pendingRows)[number]>()
+  for (const row of pendingRows) {
+    if (!pendingByImage.has(row.imageId)) {
+      pendingByImage.set(row.imageId, row)
+    }
+  }
+
+  let updated = 0
+  let unchanged = 0
+  for (const row of pendingRows) {
+    const match = matchedByImage.get(row.imageId)
+    if (!match) {
+      unchanged += 1
+      continue
+    }
+    const nextExisting = Boolean(match.existing)
+    if (row.dir !== match.dir || row.existing !== nextExisting) {
+      await updateOrganizeResultDir(row.id, match.dir, nextExisting)
+      updated += 1
+    } else {
+      unchanged += 1
+    }
+  }
+
+  const toInsert = matched.filter((m) => !pendingByImage.has(m.imageId))
+  const added = toInsert.length > 0 ? await insertOrganizeResults(toInsert, BAILIAN_CONFIG.chatModel) : 0
+  if (updated + added > 0) {
+    bumpLibraryVersion()
+    log.info(`按现行目录重算：更新 ${updated} 条，新增 ${added} 条`)
+    config?.onSuggested()
+  }
+  return { updated, added, unchanged }
 }
 
 // 有新的看图结果：防抖 1.5s 后常驻执行 Tier 1 本地即时归类，并在 FOLLOWING 时推进收尾

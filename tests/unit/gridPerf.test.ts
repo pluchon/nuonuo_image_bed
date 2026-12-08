@@ -20,6 +20,7 @@ const mockApi = vi.hoisted(() => ({
 
 const rendererPaths = {
   gridLayout: '../../src/renderer/src/utils/gridLayout.ts',
+  gallerySelection: '../../src/renderer/src/utils/gallerySelection.ts',
   galleryStore: '../../src/renderer/src/stores/gallery.ts',
   settingsStore: '../../src/renderer/src/stores/settings.ts',
   viewStore: '../../src/renderer/src/stores/view.ts',
@@ -31,6 +32,7 @@ const rendererPaths = {
 }
 
 vi.mock('@/utils/gridLayout', async () => await import(rendererPaths.gridLayout))
+vi.mock('@/utils/gallerySelection', async () => await import(rendererPaths.gallerySelection))
 vi.mock('@/stores/gallery', async () => await import(rendererPaths.galleryStore))
 vi.mock('@/stores/settings', async () => await import(rendererPaths.settingsStore))
 vi.mock('@/stores/view', async () => await import(rendererPaths.viewStore))
@@ -47,6 +49,17 @@ vi.mock('@/theme/tagPalette', () => ({ tagColor: () => ({ bg: '', ink: '', line:
 
 vi.mock('../../src/renderer/src/components/gallery/GridScrollbar.vue', () => ({ default: {} }))
 vi.mock('../../src/renderer/src/components/gallery/GridRow.vue', () => ({ default: {} }))
+vi.mock('../../src/renderer/src/components/gallery/CategoryDirPicker.vue', () => ({ default: {} }))
+
+vi.mock('@/api/folders', () => ({
+  fetchDirChildren: vi.fn(),
+  createFolder: vi.fn(),
+  renameFolder: vi.fn(),
+  deleteFolder: vi.fn(),
+  openFolder: vi.fn(),
+  fetchCategoryPaths: vi.fn().mockResolvedValue([]),
+  removeSource: vi.fn()
+}))
 
 vi.mock('@/api/gallery', () => ({
   fetchGallery: mockApi.fetchGallery,
@@ -135,6 +148,11 @@ type ViewStore = {
   show: (view: 'all' | 'untagged' | 'recent' | 'r18' | 'ai') => void
 }
 
+type TransitionPreview = {
+  offsets: readonly number[]
+  scrollTop: number
+}
+
 type GridLayoutBindings = {
   items: () => GalleryItemVO[]
   sort: () => SortKey
@@ -142,6 +160,8 @@ type GridLayoutBindings = {
   rowHeight: () => number
   aiView: () => boolean
   groupByMonth: () => boolean
+  collapsedKeys?: Ref<ReadonlySet<string>>
+  transitionPreview?: Ref<TransitionPreview | null>
   galleryWidth: Ref<number>
   gridContentWidth: Ref<number>
   viewportHeight: Ref<number>
@@ -156,7 +176,7 @@ type ImageGridModule = {
   createImageGridLayout: (deps: GridLayoutBindings) => {
     partitions: ComputedRef<Array<{ key: string; ids: number[] }>>
     fluidGroups: ComputedRef<Array<{ key: string }>>
-    groups: ComputedRef<Array<{ key: string; ids: number[] }>>
+    groups: ComputedRef<Array<{ key: string; ids: number[]; collapsed: boolean; rows: unknown[]; canvasHeightPx: number }>>
     flatLayout: ComputedRef<{
       flat: FlatRowLike[]
       byTileId: { get: (id: number) => FlatRowLike | undefined }
@@ -289,6 +309,7 @@ describe('万图网格渲染与交互性能基准（10,000 张图片）', () => 
     const gridContentWidth = ref(1120)
     const viewportHeight = ref(900)
     const scrollTop = ref(0)
+    const collapsedKeys = ref<ReadonlySet<string>>(new Set())
     const canvasOffsets = ref<number[]>(Array.from({ length: 12 }, (_, i) => i * 10_000))
 
     const scope = effectScope()
@@ -300,6 +321,7 @@ describe('万图网格渲染与交互性能基准（10,000 张图片）', () => 
         rowHeight: () => gallery.rowHeight,
         aiView: () => viewStore.page === 'gallery' && viewStore.view === 'ai',
         groupByMonth: () => settings.values.groupByMonth,
+        collapsedKeys,
         galleryWidth,
         gridContentWidth,
         viewportHeight,
@@ -377,6 +399,24 @@ describe('万图网格渲染与交互性能基准（10,000 张图片）', () => 
       expect(fluidRuns).toBe(0)
       expect(groupRuns).toBe(1)
       expect(flatRuns).toBe(1)
+
+      // 验证折叠/展开分组时，partitions 与 fluidGroups 零重算，仅收起组 rows 置空且保留 ids
+      const firstGroupKey = grps[0].key
+      const firstGroupIds = grps[0].ids
+      collapsedKeys.value = new Set([firstGroupKey])
+      const collapsedGroups = layout.groups.value
+      expect(partitionRuns).toBe(0)
+      expect(fluidRuns).toBe(0)
+      expect(collapsedGroups[0].collapsed).toBe(true)
+      expect(collapsedGroups[0].rows).toEqual([])
+      expect(collapsedGroups[0].canvasHeightPx).toBe(0)
+      expect(collapsedGroups[0].ids).toEqual(firstGroupIds)
+
+      collapsedKeys.value = new Set()
+      expect(layout.groups.value[0].collapsed).toBe(false)
+      expect(layout.groups.value[0].rows.length).toBeGreaterThan(0)
+      expect(partitionRuns).toBe(0)
+      expect(fluidRuns).toBe(0)
 
       console.info(
         `[gridPerf] init(10k)=${initElapsed.toFixed(2)}ms, singleToggle=${singleToggleElapsed.toFixed(3)}ms, rows=${flat.flat.length}`
@@ -459,6 +499,71 @@ describe('万图网格渲染与交互性能基准（10,000 张图片）', () => 
       console.info(
         `[gridPerf] binarySearch=${searchElapsed.toFixed(3)}ms, patchItem=${patchElapsed.toFixed(3)}ms, removeImagesLocal=${removeElapsed.toFixed(3)}ms`
       )
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('非单调分组偏移与折叠预测视口下，相邻分组可见行保持挂载且零重排', () => {
+    const items = buildMockGalleryItems(1200)
+    const gallery = useGalleryStore()
+    const settings = useSettingsStore()
+    const viewStore = useViewStore()
+    viewStore.show('all')
+    settings.preview({ groupByMonth: true })
+    gallery.items = items
+
+    const galleryWidth = ref(1440)
+    const gridContentWidth = ref(1120)
+    const viewportHeight = ref(900)
+    const scrollTop = ref(0)
+    const transitionPreview = ref<TransitionPreview | null>(null)
+    const canvasOffsets = ref<number[]>(Array.from({ length: 12 }, (_, i) => (i === 0 ? 40 : 90 + (i - 1) * 2000)))
+
+    const scope = effectScope()
+    const layout = scope.run(() =>
+      createImageGridLayout({
+        items: () => gallery.items,
+        sort: () => gallery.sort,
+        nameOnly: () => gallery.nameOnly,
+        rowHeight: () => gallery.rowHeight,
+        aiView: () => false,
+        groupByMonth: () => settings.values.groupByMonth,
+        transitionPreview,
+        galleryWidth,
+        gridContentWidth,
+        viewportHeight,
+        scrollTop,
+        canvasOffsets
+      })
+    )!
+
+    try {
+      let partitionRuns = 0
+      let fluidRuns = 0
+      watch(layout.partitions, () => { partitionRuns += 1 }, { flush: 'sync' })
+      watch(layout.fluidGroups, () => { fluidRuns += 1 }, { flush: 'sync' })
+
+      // 场景 1：组 0 已扩展出大 canvasHeightPx，组 1 仍在 canvasOffsets[1] = 90（展开瞬间非单调偏移）
+      expect(layout.groups.value[0].canvasHeightPx).toBeGreaterThan(2000)
+      const nonMonoVisible = layout.visibleRowsByGroup.value
+      expect(nonMonoVisible[0].length).toBeGreaterThan(0)
+      expect(nonMonoVisible[1].length).toBeGreaterThan(0)
+
+      // 场景 2：组 1 原本在视口外（50,000），设置 transitionPreview 将其预测偏移拉入视口
+      canvasOffsets.value = Array.from({ length: 12 }, (_, i) => (i === 0 ? 40 : 50_000 + i * 2000))
+      expect(layout.visibleRowsByGroup.value[0].length).toBeGreaterThan(0)
+      expect(layout.visibleRowsByGroup.value[1]).toHaveLength(0)
+
+      transitionPreview.value = {
+        offsets: Array.from({ length: 12 }, (_, i) => (i === 0 ? 40 : 90 + (i - 1) * 2000)),
+        scrollTop: 0
+      }
+      const previewVisible = layout.visibleRowsByGroup.value
+      expect(previewVisible[0].length).toBeGreaterThan(0)
+      expect(previewVisible[1].length).toBeGreaterThan(0)
+      expect(partitionRuns).toBe(0)
+      expect(fluidRuns).toBe(0)
     } finally {
       scope.stop()
     }

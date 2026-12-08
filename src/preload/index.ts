@@ -61,6 +61,7 @@ import {
   type AiStreamEvent,
   type AiSuggestionVO,
   type LookStateVO,
+  type RecomputeDirsResultVO,
   type SuggestionRefreshStatusVO
 } from '@shared/api'
 import type { AiCredentialPatch, AiCredentialStatus } from '@shared/settings'
@@ -157,6 +158,8 @@ const api = {
     rename: (ref: FolderRefDTO, name: string): Promise<ApiResponse<string>> => ipcRenderer.invoke(IpcChannel.folderRename, ref, name),
     remove: (ref: FolderRefDTO): Promise<ApiResponse<number>> => ipcRenderer.invoke(IpcChannel.folderDelete, ref),
     open: (ref: FolderRefDTO): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.folderOpen, ref),
+    categoryPaths: (refresh?: boolean): Promise<ApiResponse<string[]>> =>
+      ipcRenderer.invoke(IpcChannel.folderCategoryPaths, refresh),
     removeSource: (id: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.sourceRemove, id)
   },
   tags: {
@@ -211,7 +214,10 @@ const api = {
     assistPrompt: (imageId: number): Promise<ApiResponse<string>> => ipcRenderer.invoke(IpcChannel.assistPrompt, imageId),
     assistImport: (imageId: number, raw: unknown): Promise<ApiResponse<number>> => ipcRenderer.invoke(IpcChannel.assistImport, imageId, raw),
     decideMany: (imageIds: number[], accept: boolean): Promise<ApiResponse<SuggestionBatchVO>> =>
-      ipcRenderer.invoke(IpcChannel.suggestionDecideMany, imageIds, accept)
+      ipcRenderer.invoke(IpcChannel.suggestionDecideMany, imageIds, accept),
+    retargetDir: (imageIds: number[], dir: string): Promise<ApiResponse<number>> =>
+      ipcRenderer.invoke(IpcChannel.suggestionRetargetDir, imageIds, dir),
+    recomputeDirs: (): Promise<ApiResponse<RecomputeDirsResultVO>> => ipcRenderer.invoke(IpcChannel.suggestionRecomputeDirs)
   },
   organize: {
     state: (): Promise<ApiResponse<OrganizeStateVO>> => ipcRenderer.invoke(IpcChannel.organizeState),

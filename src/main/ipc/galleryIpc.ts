@@ -14,7 +14,7 @@ import { BizError } from '../common/bizError'
 import type { DataPaths } from '../config/paths'
 import { deleteImageFiles, deleteImages, undoDelete } from '../services/fileOps/fileOpsService'
 import { findDuplicates, invalidateDuplicateCache, pruneDuplicateCache } from '../services/duplicateService'
-import { createFolder, deleteCategoryFolder, removeSource, renameCategoryFolder } from '../services/fileOps/folderOpsService'
+import { categoryPaths, createFolder, deleteCategoryFolder, removeSource, renameCategoryFolder } from '../services/fileOps/folderOpsService'
 import { startNativeDrag } from '../services/fileOps/nativeDragService'
 import { cleanupArchivedSources, summarizeArchivedSources } from '../services/fileOps/sourceCleanupService'
 import { copyImages, moveImages, undoTransfer } from '../services/fileOps/transferService'
@@ -230,6 +230,10 @@ export function registerGalleryIpc(paths: DataPaths): void {
   handle(IpcChannel.folderOpen, async (_event, ref: FolderRefDTO) => {
     requireDatabase()
     await openFolder(ref)
+  })
+  handle(IpcChannel.folderCategoryPaths, async (_event, refresh?: unknown) => {
+    requireDatabase()
+    return categoryPaths(refresh === true)
   })
   handle(IpcChannel.fileStartDrag, async (event, fileIds: number[], hash: string) => {
     requireDatabase()

@@ -26,6 +26,11 @@ export function openFolder(ref: FolderRefDTO): Promise<void> {
   return unwrap(window.api.folders.open(ref))
 }
 
+// 枚举现存类目录相对路径列表
+export function fetchCategoryPaths(refresh = false): Promise<string[]> {
+  return unwrap(window.api.folders.categoryPaths(refresh))
+}
+
 // 从图库移除源目录（磁盘文件不动）
 export function removeSource(id: number): Promise<void> {
   return unwrap(window.api.folders.removeSource(id))

@@ -8,9 +8,43 @@ import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
 import { useViewStore } from '@/stores/view'
 import { ICON } from '@/theme/icons'
-import { filterCommands, type CommandGroup, type CommandItem } from '@/utils/commandSearch'
+import { COMMAND_GROUPS, filterCommands, scoreCommand, type CommandGroup, type CommandItem } from '@/utils/commandSearch'
+import { matchesTagQuery } from '@/utils/tagSearch'
 
 const RESULT_LIMIT = 24
+const GROUP_RANK = new Map<CommandGroup, number>(COMMAND_GROUPS.map((g, i) => [g, i]))
+// 拼音匹配得分：低于精确/前缀/连续子串（>=4200），高于离散字符顺序列匹配（<=2000）
+const PINYIN_LABEL_SCORE = 3500
+const PINYIN_KEYWORD_SCORE = 2800
+
+function filterPaletteCommands(items: readonly CommandItem[], rawQuery: string, limit: number): CommandItem[] {
+  const q = rawQuery.trim()
+  if (!q) {
+    return filterCommands(items, '', limit)
+  }
+  const scored: Array<{ item: CommandItem; score: number; rank: number; index: number }> = []
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]
+    let score = scoreCommand(q, item)
+    if (score < 4200) {
+      if (matchesTagQuery(item.label, q)) {
+        score = Math.max(score, PINYIN_LABEL_SCORE)
+      } else if (item.keywords?.some((kw) => matchesTagQuery(kw, q))) {
+        score = Math.max(score, PINYIN_KEYWORD_SCORE)
+      }
+    }
+    if (score > 0) {
+      scored.push({
+        item,
+        score,
+        rank: GROUP_RANK.get(item.group) ?? COMMAND_GROUPS.length,
+        index: i
+      })
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || a.rank - b.rank || a.index - b.index)
+  return scored.slice(0, limit).map((entry) => entry.item)
+}
 
 const ICON_NEW_CHAT = 'M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z'
 const ICON_MOON = 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'
@@ -196,7 +230,7 @@ export default defineComponent({
 
     const results = computed<CommandItem[]>(() => {
       const q = query.value.trim()
-      return filterCommands(q ? allItems.value : emptyPresetItems.value, q, RESULT_LIMIT)
+      return filterPaletteCommands(q ? allItems.value : emptyPresetItems.value, q, RESULT_LIMIT)
     })
 
     const scrollActiveIntoView = async (): Promise<void> => {

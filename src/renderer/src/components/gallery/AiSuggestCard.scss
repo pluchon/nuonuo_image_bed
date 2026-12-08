@@ -104,6 +104,7 @@
   }
 
   &__row {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -113,6 +114,10 @@
     border-radius: 10px;
     background: color-mix(in srgb, var(--look-field-bg) 40%, transparent);
     border: 1px solid color-mix(in srgb, var(--a-line) 60%, transparent);
+
+    &--dir {
+      z-index: 6;
+    }
 
     svg {
       flex: none;
@@ -193,8 +198,9 @@
     outline: none;
   }
 
-  // 放进的类目录还不存在：采用时新建
-  &__new {
+  // 放进的类目录还不存在：采用时新建；已失效：提示重新选目录
+  &__new,
+  &__missing {
     flex: none;
     padding: 1px 6px;
     border-radius: 999px;
@@ -202,6 +208,11 @@
     color: var(--c-i-C25B85);
     font-size: 10px;
     font-weight: 700;
+  }
+
+  &__missing {
+    background: color-mix(in srgb, var(--c-b-FDF3E7) 85%, transparent);
+    color: var(--c-i-8A5A22);
   }
 
   &__ok,
@@ -243,5 +254,81 @@
 @keyframes sugg-refresh-spin {
   to {
     transform: rotate(1turn);
+  }
+}
+
+.sugg-dir-pop {
+  position: fixed;
+  z-index: 80;
+  padding: 5px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: var(--look-pop-bg);
+  backdrop-filter: var(--look-pop-blur);
+  -webkit-backdrop-filter: var(--look-pop-blur);
+  border: 1px solid var(--look-edge);
+  box-shadow: var(--look-pop-shadow);
+
+  &__arrow {
+    position: absolute;
+    top: -5px;
+    width: 10px;
+    height: 10px;
+    box-sizing: border-box;
+    background: var(--look-pop-caret-bg);
+    border-left: 1px solid var(--look-edge);
+    border-top: 1px solid var(--look-edge);
+    clip-path: polygon(0 0, 100% 0, 0 100%);
+    transform: rotate(45deg);
+    pointer-events: none;
+  }
+
+  &--above &__arrow {
+    top: auto;
+    bottom: -5px;
+    border-left: none;
+    border-top: none;
+    border-right: 1px solid var(--look-edge);
+    border-bottom: 1px solid var(--look-edge);
+    clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  }
+
+  &__list {
+    max-height: 170px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  &__opt {
+    width: 100%;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 28px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--c-i-3B3047);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+
+    &--active,
+    &:hover {
+      background: var(--a08);
+    }
+  }
+
+  &__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }

@@ -1,4 +1,19 @@
 // 图片网格（照原型 nn-grid / nn-tile）
+@property --charge-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes tile-charge {
+  from {
+    --charge-angle: 0deg;
+  }
+  to {
+    --charge-angle: 360deg;
+  }
+}
+
 @keyframes tile-shim {
   0% {
     background-position: 150% 0;
@@ -11,6 +26,20 @@
 @keyframes tile-spin {
   to {
     transform: rotate(1turn);
+  }
+}
+
+@keyframes tile-drag-ready {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--c-b-D86F95) 36%, transparent),
+      0 14px 26px -14px rgba(var(--sh), 0.55);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px color-mix(in srgb, var(--c-b-D86F95) 54%, transparent),
+      0 18px 32px -12px rgba(var(--sh), 0.65);
   }
 }
 
@@ -40,15 +69,59 @@
   &__group {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 0;
   }
 
-  // 月份标题：紫粉渐变竖条 + 粗体标题 + 小星星 + 虚线 + 选择本月 + 张数
+  // 月份标题：紫粉渐变竖条 + 折叠小三角 + 粗体标题 + 小星星 + 虚线 + 选择本月 + 张数
   &__head {
     display: flex;
     align-items: center;
     gap: 10px;
     padding: 8px 4px 2px 6px;
+  }
+
+  &__fold-btn {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px 2px 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    transition: opacity 0.15s;
+
+    &:hover .image-grid__fold {
+      color: var(--a-ink);
+    }
+  }
+
+  &__fold {
+    display: inline-flex;
+    flex: none;
+    width: 14px;
+    height: 14px;
+    align-items: center;
+    justify-content: center;
+    color: var(--c-i-9C90B3);
+    transition: color 0.15s;
+
+    svg {
+      transition: transform 0.15s;
+    }
+
+    &--open svg {
+      transform: rotate(90deg);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      svg {
+        transition: none;
+      }
+    }
   }
 
   &__bar {
@@ -83,6 +156,9 @@
 
   &__all {
     flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     width: 20px;
     height: 20px;
     padding: 0;
@@ -94,11 +170,12 @@
     font: inherit;
     font-size: 11px;
     font-weight: 700;
-    line-height: 16px;
+    line-height: 1;
     text-align: center;
     cursor: pointer;
 
-    &--on {
+    &--on,
+    &--partial {
       border-color: var(--a);
       background: var(--a);
     }
@@ -119,14 +196,9 @@
     font-variant-numeric: tabular-nums;
   }
 
-  // “AI 建议”按目标类目录分组的组头
-  &__arrow {
-    flex: none;
-    margin-right: -4px;
-    color: var(--a);
-  }
-
-  &__new {
+  // “AI 建议”按目标类目录分组的组头：扁平无框文字操作配 1px 细竖线
+  &__new,
+  &__missing {
     flex: none;
     height: 20px;
     padding: 0 8px;
@@ -138,32 +210,86 @@
     line-height: 20px;
   }
 
+  &__missing {
+    background: var(--c-b-FDF3E7);
+    color: var(--c-i-8A5A22);
+  }
+
+  &__dir-acts {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  &__count--plain {
+    height: auto;
+    padding: 0 4px;
+    background: transparent;
+    color: var(--c-i-7F7494);
+    font-weight: 600;
+  }
+
+  &__sep {
+    flex: none;
+    width: 1px;
+    height: 12px;
+    margin: 0 2px;
+    background: var(--a-line2);
+  }
+
+  &__retarget,
   &__accept {
     flex: none;
     display: inline-flex;
     align-items: center;
     gap: 4px;
     height: 26px;
-    padding: 0 12px 0 10px;
-    border-radius: 999px;
+    padding: 0 7px;
+    border-radius: 6px;
     border: none;
-    background: linear-gradient(135deg, var(--a), var(--c-b-D86F95));
-    color: #ffffff;
+    background: transparent;
     font: inherit;
-    font-size: 12px;
-    font-weight: 700;
+    font-size: 12.5px;
+    line-height: 1;
     cursor: pointer;
     transition:
-      filter 0.15s,
+      background 0.15s,
+      color 0.15s,
       opacity 0.15s;
-
-    &:hover:not(:disabled) {
-      filter: brightness(1.08);
-    }
 
     &:disabled {
       opacity: 0.5;
       cursor: default;
+    }
+  }
+
+  &__retarget {
+    color: var(--c-i-6E6280);
+    font-weight: 500;
+
+    &:hover:not(:disabled) {
+      background: var(--a06);
+      color: var(--c-i-2E2440);
+    }
+  }
+
+  &__accept {
+    color: var(--a-ink);
+    font-weight: 700;
+
+    &:hover:not(:disabled) {
+      background: var(--a08);
+    }
+  }
+
+  &__shutter {
+    margin-top: 10px;
+
+    &--zero {
+      height: 0;
+      margin-top: 0;
+      overflow: hidden;
     }
   }
 
@@ -226,6 +352,7 @@
   &--on {
     border-color: var(--a);
     background: rgba(var(--w), 0.78);
+    box-shadow: none;
 
     .tile__chk {
       opacity: 1;
@@ -246,6 +373,55 @@
   // 多选时所有图都显示勾选圈
   &--multi .tile__chk {
     opacity: 1;
+  }
+
+  // 长按蓄力 0.75s：顺时针描边进度条，未满前离开或漂移即取消（压低底边以便选中蓝边下也清楚）
+  &--charging {
+    border-color: color-mix(in srgb, var(--a) 22%, transparent);
+    box-shadow: none;
+  }
+
+  &--charging::after {
+    content: '';
+    position: absolute;
+    z-index: 4;
+    inset: -3px;
+    border-radius: inherit;
+    padding: 3px;
+    background: conic-gradient(
+      from 0deg,
+      var(--c-b-D86F95) 0deg,
+      #f5b942 calc(var(--charge-angle) * 0.55),
+      var(--a) var(--charge-angle),
+      transparent var(--charge-angle)
+    );
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+    filter: drop-shadow(0 0 4px color-mix(in srgb, var(--c-b-D86F95) 60%, transparent));
+    animation: tile-charge var(--charge-ms, 630ms) linear forwards;
+
+    @media (prefers-reduced-motion: reduce) {
+      animation: none;
+      --charge-angle: 360deg;
+      opacity: 0.72;
+    }
+  }
+
+  // 长按 0.75s 进入系统原生拖出准备态：轻浮起与柔和脉冲粉边反馈（与选中蓝边明确区分）
+  &--drag-ready {
+    transform: translateY(-4px);
+    border-color: var(--c-b-D86F95);
+    animation: tile-drag-ready 1.4s ease-in-out infinite;
+
+    @media (prefers-reduced-motion: reduce) {
+      transform: none;
+      animation: none;
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--c-b-D86F95) 45%, transparent);
+    }
   }
 
   &__chk {
@@ -279,6 +455,20 @@
     background: var(--c-b-F1EEF6);
     // 角标按缩略图自己的宽度收缩（长图很窄时不叠在一起）
     container-type: inline-size;
+
+    &:has(.tile__pic--pending)::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(100deg, var(--shim1) 30%, var(--shim2) 50%, var(--shim1) 70%);
+      background-size: 200% 100%;
+      animation: tile-shim 1.3s linear infinite;
+      pointer-events: none;
+
+      @media (prefers-reduced-motion: reduce) {
+        animation: none;
+      }
+    }
   }
 
   &__pic {
@@ -286,6 +476,16 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+    opacity: 1;
+    transition: opacity 0.18s ease-out;
+
+    &--pending {
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition: none;
+    }
 
     &[hidden] {
       display: none;

@@ -1,7 +1,13 @@
 <template>
   <Transition name="nn-dlg">
-    <div v-if="open" class="dup-dlg" @mousedown="onMaskDown" @click="onMaskClick">
-      <section class="dup-dlg__card nn-dlg-panel" role="dialog" aria-modal="true" aria-label="重复图片" @click.stop>
+    <div v-if="open" class="dup-dlg" :class="{ 'dup-dlg--under': viewerOpen }" @mousedown="onMaskDown" @click="onMaskClick">
+      <section
+        class="dup-dlg__card nn-dlg-panel"
+        role="dialog"
+        :aria-modal="viewerOpen ? undefined : 'true'"
+        aria-label="重复图片"
+        @click.stop
+      >
         <div class="dup-dlg__head">
           <h2 class="dup-dlg__title">重复图片</h2>
           <button ref="closeRef" class="dup-dlg__close" type="button" aria-label="关闭" :disabled="busy" @click="close">
@@ -46,6 +52,19 @@
                     {{ g.kind === 'exact' ? '完全相同' : '画面相似' }}
                   </span>
                   <span class="dup-dlg__rule" aria-hidden="true" />
+                  <button
+                    v-if="g.items.length >= 2"
+                    class="dup-dlg__cmp-btn"
+                    type="button"
+                    :disabled="busy"
+                    @click="compareGroup(g)"
+                  >
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="4" width="7.5" height="16" rx="1.5" />
+                      <rect x="13.5" y="4" width="7.5" height="16" rx="1.5" />
+                    </svg>
+                    <span>{{ g.items.length > 2 ? '多图对比' : '并排对比' }}</span>
+                  </button>
                   <span class="dup-dlg__count">{{ g.items.length }} 份</span>
                   <button
                     class="dup-dlg__group-chk"
@@ -64,16 +83,20 @@
                 </div>
 
                 <div class="dup-dlg__grid">
-                  <button
+                  <div
                     v-for="item in g.items"
                     :key="item.fileId"
-                    type="button"
+                    role="button"
+                    :tabindex="busy ? -1 : 0"
                     class="dup-dlg__item"
-                    :class="{ 'dup-dlg__item--del': isSelected(item.fileId) }"
+                    :class="{ 'dup-dlg__item--del': isSelected(item.fileId), 'dup-dlg__item--busy': busy }"
                     :aria-pressed="isSelected(item.fileId)"
                     :aria-label="item.name"
-                    :disabled="busy"
-                    @click="toggleItem(g, item)"
+                    :aria-disabled="busy ? 'true' : undefined"
+                    @click="!busy && toggleItem(g, item)"
+                    @dblclick.stop="!busy && zoomItem(g, item, $event)"
+                    @keydown.enter.self="!busy && toggleItem(g, item)"
+                    @keydown.space.self.prevent="!busy && toggleItem(g, item)"
                   >
                     <div class="dup-dlg__thumb">
                       <img
@@ -86,6 +109,19 @@
                         draggable="false"
                       />
                       <span v-else class="dup-dlg__ph" aria-hidden="true" />
+                      <button
+                        class="dup-dlg__zoom"
+                        type="button"
+                        aria-label="查看大图"
+                        :disabled="busy"
+                        @click.stop="zoomItem(g, item, $event)"
+                        @dblclick.stop
+                      >
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <circle cx="11" cy="11" r="6.5" />
+                          <path d="M20 20l-4-4M11 8v6M8 11h6" />
+                        </svg>
+                      </button>
                       <span v-if="isSelected(item.fileId)" class="dup-dlg__sel-mask" aria-hidden="true">
                         <span class="dup-dlg__sel-check">
                           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
@@ -107,7 +143,7 @@
                         </span>
                       </span>
                     </div>
-                  </button>
+                  </div>
                 </div>
               </section>
             </div>

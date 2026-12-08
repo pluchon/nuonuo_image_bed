@@ -1,13 +1,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type ComputedRef, type Ref } from 'vue'
 import type { GalleryItemVO } from '@shared/api'
 import { originalUrl, thumbUrl } from '@/api/gallery'
+import type { useDuplicatesStore } from '@/stores/duplicates'
 import type { useGalleryStore } from '@/stores/gallery'
 import type { useSettingsStore } from '@/stores/settings'
 import type { useViewStore } from '@/stores/view'
-import { compareFitScales, comparePaneSize, type useViewerStore } from '@/stores/viewer'
+import { duplicateItemToGalleryItem, type useViewerStore } from '@/stores/viewer'
+import { COMPARE_PAGE_SIZE, compareFitScales, compareLayoutOf, comparePaneSize, sortByImageQuality } from '@/utils/imageQuality'
 import { canShowOriginal } from '@/utils/viewerMath'
 
 export type ViewerSource = { kind: 'original' | 'thumb' | 'none'; src: string }
+
+const MAX_DECODED_CACHE = 48
+const PRELOAD_COMPARE_LIMIT = 8
 
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`
@@ -56,103 +61,246 @@ function isInputFocus(target: EventTarget | null): boolean {
 export interface UseViewerCompareOptions {
   viewer: ReturnType<typeof useViewerStore>
   gallery: ReturnType<typeof useGalleryStore>
+  duplicates: ReturnType<typeof useDuplicatesStore>
   settings: ReturnType<typeof useSettingsStore>
   viewStore: ReturnType<typeof useViewStore>
   item: ComputedRef<GalleryItemVO | null>
   stageW: Ref<number>
   stageH: Ref<number>
   rot: Ref<number>
-  buildPicStyle: (w: number, h: number, sideFit: number) => Record<string, string>
+  buildPanePicStyle: (idx: number, w: number, h: number, sideFit: number) => Record<string, string>
+  paneCursor: (idx: number) => string
+  syncPaneTransforms: (count: number) => void
   zoomKeys: Record<string, () => void>
   copyCurrentImage: () => Promise<void>
   toggleR18: () => Promise<void>
 }
 
-export function useViewerCompare(opts: UseViewerCompareOptions) {
-  const { viewer, gallery, settings, viewStore, item, stageW, stageH, rot, buildPicStyle, zoomKeys, copyCurrentImage, toggleR18 } = opts
+export interface CachedDecodedImage {
+  w: number
+  h: number
+  img: HTMLImageElement
+}
 
-  // 双图对比两侧独立的像素尺寸与加载状态
-  const compareNatW = ref<[number, number]>([0, 0])
-  const compareNatH = ref<[number, number]>([0, 0])
-  const compareOriginalFailed = ref<[boolean, boolean]>([false, false])
-  const compareThumbFailed = ref<[boolean, boolean]>([false, false])
-  const comparePicReady = ref<[boolean, boolean]>([false, false])
+function resolvePreloadUrl(it: GalleryItemVO): string {
+  if (!it.missing && !it.offline && canShowOriginal(it.format)) {
+    return originalUrl(it.fileId, it.hash)
+  }
+  if (it.thumb === 'READY') {
+    return thumbUrl(it.hash)
+  }
+  return ''
+}
+
+export function useViewerCompare(opts: UseViewerCompareOptions) {
+  const { viewer, gallery, duplicates, settings, viewStore, item, stageW, stageH, rot, buildPanePicStyle, paneCursor, syncPaneTransforms, zoomKeys, copyCurrentImage, toggleR18 } = opts
+
+  // 有界 LRU 已解码图缓存（切换已浏览过的组/页直接复用内存图像，避免闪烁与重复解码）
+  const decodedCache = new Map<string, CachedDecodedImage>()
+  const inFlightPreloads = new Set<string>()
+
+  const getCachedImage = (src: string): CachedDecodedImage | undefined => {
+    if (!src) return undefined
+    const hit = decodedCache.get(src)
+    if (!hit) return undefined
+    decodedCache.delete(src)
+    decodedCache.set(src, hit)
+    return hit
+  }
+
+  const recordLoadedImage = (src: string, img: HTMLImageElement): void => {
+    if (!src) return
+    const w = img.naturalWidth
+    const h = img.naturalHeight
+    if (w <= 0 || h <= 0) return
+    if (decodedCache.has(src)) {
+      decodedCache.delete(src)
+    } else if (decodedCache.size >= MAX_DECODED_CACHE) {
+      const oldest = decodedCache.keys().next().value
+      if (oldest !== undefined) decodedCache.delete(oldest)
+    }
+    decodedCache.set(src, { w, h, img })
+  }
+
+  const preloadImageUrl = (src: string): void => {
+    if (!src || decodedCache.has(src) || inFlightPreloads.has(src)) return
+    inFlightPreloads.add(src)
+    const img = new Image()
+    img.decoding = 'async'
+    const finish = (ok: boolean): void => {
+      inFlightPreloads.delete(src)
+      if (ok) recordLoadedImage(src, img)
+    }
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        void img.decode().catch(() => undefined).finally(() => finish(true))
+      } else {
+        finish(true)
+      }
+    }
+    img.onerror = () => finish(false)
+    img.src = src
+  }
+
+  const clearDecodedCache = (): void => {
+    decodedCache.clear()
+    inFlightPreloads.clear()
+  }
+
+  // 多格对比各窗格独立的像素尺寸与加载状态
+  const compareNatW = ref<number[]>([])
+  const compareNatH = ref<number[]>([])
+  const compareOriginalFailed = ref<boolean[]>([])
+  const compareThumbFailed = ref<boolean[]>([])
+  const comparePicReady = ref<boolean[]>([])
   const pendingListDeleteId = ref<number | null>(null)
 
+  const comparePagination = computed(() => viewer.comparePagination)
   const compareItems = computed(() => viewer.compareItems)
-  const comparing = computed(() => viewer.comparing && compareItems.value !== null)
-  const paneBox = computed(() => comparePaneSize(stageW.value, stageH.value))
-  const compareFits = computed(() =>
-    compareFitScales(
-      { width: compareNatW.value[0], height: compareNatH.value[0] },
-      { width: compareNatW.value[1], height: compareNatH.value[1] },
-      paneBox.value.width,
-      paneBox.value.height,
-      rot.value
-    )
-  )
+  const comparing = computed(() => viewer.comparing && compareItems.value !== null && compareItems.value.length > 0)
+  const compareLayout = computed(() => compareLayoutOf(compareItems.value?.length ?? 0))
+  const paneBox = computed(() => comparePaneSize(stageW.value, stageH.value, Math.max(1, compareItems.value?.length ?? 2), 1))
+  const compareFits = computed(() => {
+    const list = compareItems.value ?? []
+    const sizes = list.map((sideItem, idx) => ({
+      width: compareNatW.value[idx] ?? sideItem.width ?? 0,
+      height: compareNatH.value[idx] ?? sideItem.height ?? 0
+    }))
+    return compareFitScales(sizes, paneBox.value.width, paneBox.value.height, rot.value)
+  })
 
   const comparePanes = computed(() => {
-    if (!compareItems.value) return null
-    return compareItems.value.map((sideItem, idx) => {
-      const src = resolveItemSource(sideItem, compareOriginalFailed.value[idx], compareThumbFailed.value[idx])
-      const ready = comparePicReady.value[idx]
-      const sideFit = idx === 0 ? compareFits.value.left : compareFits.value.right
-      const w = compareNatW.value[idx]
-      const h = compareNatH.value[idx]
+    const list = compareItems.value
+    if (!list) return null
+    const startIndex = comparePagination.value?.startIndex ?? 0
+    return list.map((sideItem, idx) => {
+      const origFailed = Boolean(compareOriginalFailed.value[idx])
+      const thumbFailed = Boolean(compareThumbFailed.value[idx])
+      const src = resolveItemSource(sideItem, origFailed, thumbFailed)
+      const ready = Boolean(comparePicReady.value[idx])
+      const sideFit = compareFits.value.fits[idx] ?? 1
+      const w = compareNatW.value[idx] ?? sideItem.width ?? 0
+      const h = compareNatH.value[idx] ?? sideItem.height ?? 0
       const dw = sideItem.width || w
       const dh = sideItem.height || h
       return {
         item: sideItem,
         source: src,
-        placeholder: resolvePlaceholder(sideItem, src.kind, ready, compareThumbFailed.value[idx]),
+        placeholder: resolvePlaceholder(sideItem, src.kind, ready, thumbFailed),
         picReady: ready,
         note: resolveThumbNote(sideItem, src.kind),
-        picStyle: buildPicStyle(w, h, sideFit),
+        picStyle: buildPanePicStyle(idx, w, h, sideFit),
+        cursor: paneCursor(idx),
         dims: dw && dh ? `${dw}×${dh}` : '',
-        size: formatBytes(sideItem.byteSize)
+        size: formatBytes(sideItem.byteSize),
+        isBest: startIndex + idx === 0
       }
     })
   })
 
   const syncCompareSizes = (): void => {
-    const pair = compareItems.value
-    comparePicReady.value = [false, false]
-    compareOriginalFailed.value = [false, false]
-    compareThumbFailed.value = [false, false]
-    compareNatW.value = [pair?.[0].width ?? 0, pair?.[1].width ?? 0]
-    compareNatH.value = [pair?.[0].height ?? 0, pair?.[1].height ?? 0]
+    const list = compareItems.value ?? []
+    const ready: boolean[] = []
+    const origFailed: boolean[] = []
+    const thumbFailed: boolean[] = []
+    const natW: number[] = []
+    const natH: number[] = []
+    for (const it of list) {
+      const src = resolveItemSource(it, false, false).src
+      const cached = src ? getCachedImage(src) : undefined
+      ready.push(Boolean(cached))
+      origFailed.push(false)
+      thumbFailed.push(false)
+      natW.push(cached ? cached.w : (it.width ?? 0))
+      natH.push(cached ? cached.h : (it.height ?? 0))
+    }
+    comparePicReady.value = ready
+    compareOriginalFailed.value = origFailed
+    compareThumbFailed.value = thumbFailed
+    compareNatW.value = natW
+    compareNatH.value = natH
+    syncPaneTransforms(list.length)
   }
 
-  const onCompareLoad = (idx: 0 | 1, e: Event): void => {
+  const preloadCompareNeighbors = (): void => {
+    if (!viewer.open || !viewer.comparing) return
+    const candidates: GalleryItemVO[] = []
+    const pagination = comparePagination.value
+    if (pagination && pagination.totalPages > 1) {
+      const all = viewer.allCompareItems
+      if (pagination.page < pagination.totalPages) {
+        const start = pagination.page * COMPARE_PAGE_SIZE
+        candidates.push(...all.slice(start, start + COMPARE_PAGE_SIZE))
+      }
+      if (pagination.page > 1) {
+        const start = (pagination.page - 2) * COMPARE_PAGE_SIZE
+        candidates.push(...all.slice(start, start + COMPARE_PAGE_SIZE))
+      }
+    }
+    if (viewer.externalCompareSource === 'duplicate' && viewer.duplicateGroupId !== null) {
+      const groupIdx = duplicates.groups.findIndex((g) => g.id === viewer.duplicateGroupId)
+      if (groupIdx >= 0) {
+        for (const neighborIdx of [groupIdx + 1, groupIdx - 1]) {
+          const neighbor = duplicates.groups[neighborIdx]
+          if (!neighbor) continue
+          const sorted = sortByImageQuality(neighbor.items.map(duplicateItemToGalleryItem))
+          candidates.push(...sorted.slice(0, COMPARE_PAGE_SIZE))
+        }
+      }
+    }
+    const seen = new Set<string>()
+    let queued = 0
+    for (const candidate of candidates) {
+      if (queued >= PRELOAD_COMPARE_LIMIT) break
+      const url = resolvePreloadUrl(candidate)
+      if (!url || seen.has(url) || decodedCache.has(url) || inFlightPreloads.has(url)) continue
+      seen.add(url)
+      preloadImageUrl(url)
+      queued += 1
+    }
+  }
+
+  const onCompareLoad = (idx: number, e: Event): void => {
     const img = e.target as HTMLImageElement
-    const nextReady: [boolean, boolean] = [...comparePicReady.value]
+    const nextReady = [...comparePicReady.value]
     nextReady[idx] = true
     comparePicReady.value = nextReady
     const sideItem = compareItems.value?.[idx] ?? null
-    const src = resolveItemSource(sideItem, compareOriginalFailed.value[idx], compareThumbFailed.value[idx])
+    const src = resolveItemSource(
+      sideItem,
+      Boolean(compareOriginalFailed.value[idx]),
+      Boolean(compareThumbFailed.value[idx])
+    )
+    if (src.src) {
+      recordLoadedImage(src.src, img)
+    }
     if (src.kind === 'original' || !sideItem?.width || !sideItem?.height) {
-      const nextW: [number, number] = [...compareNatW.value]
-      const nextH: [number, number] = [...compareNatH.value]
+      const nextW = [...compareNatW.value]
+      const nextH = [...compareNatH.value]
       nextW[idx] = img.naturalWidth
       nextH[idx] = img.naturalHeight
       compareNatW.value = nextW
       compareNatH.value = nextH
     }
+    preloadCompareNeighbors()
   }
 
-  const onCompareError = (idx: 0 | 1): void => {
-    const nextReady: [boolean, boolean] = [...comparePicReady.value]
+  const onCompareError = (idx: number): void => {
+    const nextReady = [...comparePicReady.value]
     nextReady[idx] = false
     comparePicReady.value = nextReady
     const sideItem = compareItems.value?.[idx] ?? null
-    const src = resolveItemSource(sideItem, compareOriginalFailed.value[idx], compareThumbFailed.value[idx])
+    const src = resolveItemSource(
+      sideItem,
+      Boolean(compareOriginalFailed.value[idx]),
+      Boolean(compareThumbFailed.value[idx])
+    )
     if (src.kind === 'original') {
-      const nextFailed: [boolean, boolean] = [...compareOriginalFailed.value]
+      const nextFailed = [...compareOriginalFailed.value]
       nextFailed[idx] = true
       compareOriginalFailed.value = nextFailed
     } else if (src.kind === 'thumb') {
-      const nextFailed: [boolean, boolean] = [...compareThumbFailed.value]
+      const nextFailed = [...compareThumbFailed.value]
       nextFailed[idx] = true
       compareThumbFailed.value = nextFailed
     }
@@ -217,7 +365,10 @@ export function useViewerCompare(opts: UseViewerCompareOptions) {
         return
       }
     }
-    const zoomKey = e.ctrlKey || e.altKey || e.metaKey ? undefined : zoomKeys[e.key]
+    const ctrlZoom =
+      (e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '0')
+    const bareZoom = !e.ctrlKey && !e.altKey && !e.metaKey
+    const zoomKey = ctrlZoom || bareZoom ? zoomKeys[e.key] : undefined
     if (zoomKey) {
       e.preventDefault()
       e.stopPropagation()
@@ -227,7 +378,12 @@ export function useViewerCompare(opts: UseViewerCompareOptions) {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault()
       e.stopPropagation()
-      if (!comparing.value) viewer.step(e.key === 'ArrowLeft' ? -1 : 1)
+      const delta: -1 | 1 = e.key === 'ArrowLeft' ? -1 : 1
+      if (!comparing.value) {
+        viewer.step(delta)
+      } else if (viewer.compareTotalPages > 1) {
+        viewer.stepComparePage(delta)
+      }
     } else if (e.key === 'Escape' || e.key === ' ') {
       e.preventDefault()
       e.stopPropagation()
@@ -235,19 +391,45 @@ export function useViewerCompare(opts: UseViewerCompareOptions) {
     }
   }
 
-  // 对比中任一图片离开当前列表时，仅剩一张自动回落为单图，两张都不在则关闭
+  // 对比中任一图片离开当前列表时，>= 2 保持对比并重排，仅剩一张回落单图，都不在则关闭
   watch([() => gallery.items, compareItems], () => {
     if (viewer.open && viewer.comparing) viewer.reconcileCompare()
   })
 
+  const compareKey = computed(() =>
+    (compareItems.value ?? []).map((it) => `${it.imageId}:${it.fileId}`).join(',')
+  )
+
+  watch(
+    [() => viewer.open, () => viewer.seq, compareKey],
+    ([isOpen]) => {
+      if (!isOpen) {
+        clearDecodedCache()
+        return
+      }
+      if (viewer.comparing) {
+        syncCompareSizes()
+        preloadCompareNeighbors()
+      }
+    }
+  )
+
   onMounted(() => window.addEventListener('keydown', onKey, true))
-  onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
+  onBeforeUnmount(() => {
+    window.removeEventListener('keydown', onKey, true)
+    clearDecodedCache()
+  })
 
   return {
     comparing,
+    comparePagination,
+    compareLayout,
     compareFits,
     comparePanes,
     syncCompareSizes,
+    getCachedImage,
+    recordLoadedImage,
+    preloadImageUrl,
     onCompareLoad,
     onCompareError,
     deleteTarget,

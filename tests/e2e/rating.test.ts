@@ -64,6 +64,7 @@ describe('本地分级', () => {
     await makeImages(source, 1)
     await importFolder(app, page, source)
     await waitForLog(dirs, '开始下载', 15_000)
+    await page.evaluate(() => window.api.settings.update({ closeAction: 'quit' }))
     const exit = app.waitForEvent('close', { timeout: 10_000 })
     await page.locator('.title-bar__win--close').click()
     await exit

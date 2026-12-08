@@ -1,4 +1,4 @@
-import type { AiSuggestionVO, LookStateVO, SuggestionBatchVO, SuggestionRefreshStatusVO } from '@shared/api'
+import type { AiSuggestionVO, LookStateVO, RecomputeDirsResultVO, SuggestionBatchVO, SuggestionRefreshStatusVO } from '@shared/api'
 import { unwrap } from './request'
 
 // 看图队列的当前状态
@@ -67,4 +67,14 @@ export function refreshSuggestion(imageId: number): Promise<SuggestionRefreshSta
 
 export function fetchSuggestionRefreshStatus(imageId: number): Promise<SuggestionRefreshStatusVO> {
   return unwrap(window.api.look.refreshStatus(imageId))
+}
+
+// 批量修改多张图片待确认的“放进类目录”建议目标
+export function retargetSuggestionDir(imageIds: number[], dir: string): Promise<number> {
+  return unwrap(window.api.suggestion.retargetDir(imageIds, dir))
+}
+
+// 本地 0 token 按现行类目录树重算全部待确认目录建议
+export function recomputeSuggestionDirs(): Promise<RecomputeDirsResultVO> {
+  return unwrap(window.api.suggestion.recomputeDirs())
 }

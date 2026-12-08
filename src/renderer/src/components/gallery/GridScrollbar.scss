@@ -3,7 +3,7 @@
   position: absolute;
   z-index: 3;
   top: 0;
-  right: 0;
+  right: var(--grid-scroll-right, 0px);
   bottom: 0;
   width: 14px;
   cursor: pointer;
@@ -44,10 +44,6 @@
   }
 
   // 装饰模式：细发丝轨道 + 端点圆点，滑块静止时微露，交互时升至全亮并微扩宽度
-  &--decorated {
-    right: 6px;
-  }
-
   &__track {
     position: absolute;
     top: 8px;
@@ -114,13 +110,15 @@
     margin-top: -13px;
     padding: 0 11px;
     border-radius: 999px;
-    border: 1.5px solid var(--a-line);
-    background: var(--look-field-bg);
-    backdrop-filter: var(--look-blur);
-    box-shadow: 0 8px 20px -10px rgba(var(--sh), 0.55);
-    color: var(--a-ink);
+    border: 1px solid var(--a-line);
+    background: color-mix(in srgb, var(--look-pop-bg) 80%, var(--c-surface));
+    backdrop-filter: var(--look-pop-blur);
+    -webkit-backdrop-filter: var(--look-pop-blur);
+    box-shadow: var(--look-pop-shadow);
+    color: var(--c-i-2E2440);
     font-size: 12px;
-    font-weight: 800;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
     letter-spacing: 0.3px;
     white-space: nowrap;
     pointer-events: none;
@@ -132,7 +130,8 @@
       scale 0.2s ease;
 
     svg {
-      fill: var(--look-star);
+      flex: none;
+      fill: var(--a);
     }
 
     &--on {

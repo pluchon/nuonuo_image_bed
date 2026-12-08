@@ -1,11 +1,13 @@
-import { computed, defineComponent, nextTick, ref, watch } from 'vue'
+import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { SUGGESTION_REFRESH_MAX, type AiSuggestionVO } from '@shared/api'
+import { fetchCategoryPaths } from '@/api/folders'
 import { fetchSuggestions } from '@/api/look'
 import { useGalleryStore } from '@/stores/gallery'
 import { useLookStore } from '@/stores/look'
 import { useSuggestStore } from '@/stores/suggest'
 import { useToastStore } from '@/stores/toast'
 import { ICON } from '@/theme/icons'
+import { filterTagsByQuery } from '@/utils/tagSearch'
 
 // 每种建议的图标和名字（照原型 SUGG_ICON / SUGG_KIND）
 const ICONS: Record<AiSuggestionVO['kind'], string> = {
@@ -42,6 +44,80 @@ export default defineComponent({
     const editingKey = ref<string | null>(null)
     const editingText = ref('')
     const editInput = ref<HTMLInputElement | HTMLInputElement[] | null>(null)
+    const dirPaths = ref<string[]>([])
+    const dirHighlight = ref(0)
+    const dirNavigated = ref(false)
+    const dirPopPlacement = ref<'below' | 'above'>('below')
+    const dirPopLeft = ref(0)
+    const dirPopTop = ref(0)
+    const dirPopBottom = ref(0)
+    const dirPopWidth = ref(240)
+    const dirPopArrowLeft = ref(48)
+
+    const dirEditing = computed(() => {
+      if (!editingKey.value) return null
+      return items.value.find((item) => item.key === editingKey.value && item.kind === 'dir') ?? null
+    })
+
+    const dirPopStyle = computed(() =>
+      dirPopPlacement.value === 'above'
+        ? { left: `${dirPopLeft.value}px`, bottom: `${dirPopBottom.value}px`, width: `${dirPopWidth.value}px` }
+        : { left: `${dirPopLeft.value}px`, top: `${dirPopTop.value}px`, width: `${dirPopWidth.value}px` }
+    )
+
+    const updateDirPopPosition = (): void => {
+      const inputEl = Array.isArray(editInput.value) ? editInput.value[0] : editInput.value
+      if (!inputEl) return
+      const rowEl = (inputEl.closest('.sugg__row') as HTMLElement | null) ?? inputEl
+      const rowRect = rowEl.getBoundingClientRect()
+      const inputRect = inputEl.getBoundingClientRect()
+      const width = Math.max(200, Math.round(rowRect.width))
+      const left = Math.max(10, Math.min(window.innerWidth - 10 - width, rowRect.left))
+      dirPopWidth.value = width
+      dirPopLeft.value = left
+      dirPopArrowLeft.value = Math.max(14, Math.min(width - 24, inputRect.left + inputRect.width / 2 - left - 5))
+      const spaceBelow = window.innerHeight - rowRect.bottom - 10
+      const spaceAbove = rowRect.top - 10
+      if (spaceBelow < 180 && spaceAbove > spaceBelow) {
+        dirPopPlacement.value = 'above'
+        dirPopBottom.value = window.innerHeight - rowRect.top + 8
+      } else {
+        dirPopPlacement.value = 'below'
+        dirPopTop.value = rowRect.bottom + 8
+      }
+    }
+
+    const filteredDirPaths = computed(() =>
+      filterTagsByQuery(
+        dirPaths.value.map((name) => ({ name })),
+        editingText.value
+      ).map((entry) => entry.name)
+    )
+    watch(filteredDirPaths, () => {
+      dirHighlight.value = 0
+      dirNavigated.value = false
+    })
+    let scrollContainer: HTMLElement | null = null
+    const bindDirPopListeners = (active: boolean): void => {
+      window.removeEventListener('resize', updateDirPopPosition)
+      scrollContainer?.removeEventListener('scroll', updateDirPopPosition)
+      scrollContainer = null
+      if (!active) return
+      window.addEventListener('resize', updateDirPopPosition)
+      const inputEl = Array.isArray(editInput.value) ? editInput.value[0] : editInput.value
+      scrollContainer = inputEl?.closest('.detail-panel') as HTMLElement | null
+      scrollContainer?.addEventListener('scroll', updateDirPopPosition, { passive: true })
+    }
+    watch(dirEditing, async (item) => {
+      if (!item) {
+        bindDirPopListeners(false)
+        return
+      }
+      await nextTick()
+      updateDirPopPosition()
+      bindDirPopListeners(true)
+    })
+    onBeforeUnmount(() => bindDirPopListeners(false))
 
     const isEditable = (kind: AiSuggestionVO['kind']): boolean => kind !== 'r18Review'
 
@@ -118,10 +194,53 @@ export default defineComponent({
       }
       editingKey.value = g.key
       editingText.value = drafts.value[g.key] ?? g.value
+      dirHighlight.value = 0
+      dirNavigated.value = false
+      if (g.kind === 'dir') {
+        void fetchCategoryPaths(true)
+          .then((list) => {
+            if (editingKey.value === g.key) {
+              dirPaths.value = list
+            }
+          })
+          .catch(() => undefined)
+      }
       await nextTick()
       const el = Array.isArray(editInput.value) ? editInput.value[0] : editInput.value
       el?.focus()
       el?.select()
+      if (g.kind === 'dir') {
+        updateDirPopPosition()
+      }
+    }
+
+    const onEditInput = (g: AiSuggestionVO): void => {
+      if (g.kind === 'dir') {
+        dirNavigated.value = false
+      }
+    }
+
+    const onDirArrow = (e: KeyboardEvent, g: AiSuggestionVO, delta: -1 | 1): void => {
+      if (g.kind !== 'dir' || filteredDirPaths.value.length === 0) return
+      e.preventDefault()
+      const len = filteredDirPaths.value.length
+      if (!dirNavigated.value) {
+        dirNavigated.value = true
+        dirHighlight.value = delta > 0 ? 0 : len - 1
+      } else {
+        dirHighlight.value = (dirHighlight.value + delta + len) % len
+      }
+    }
+
+    const onDirHover = (idx: number): void => {
+      dirHighlight.value = idx
+      dirNavigated.value = true
+    }
+
+    const pickDirCandidate = (g: AiSuggestionVO, path: string): void => {
+      editingText.value = path
+      dirNavigated.value = false
+      commitDraft(g)
     }
 
     const commitDraft = (g: AiSuggestionVO): void => {
@@ -191,6 +310,15 @@ export default defineComponent({
       if (e.isComposing) return
       e.preventDefault()
       e.stopPropagation()
+      if (g.kind === 'dir' && dirNavigated.value) {
+        const picked = filteredDirPaths.value[dirHighlight.value]
+        if (picked) {
+          editingText.value = picked
+          dirNavigated.value = false
+          commitDraft(g)
+          return
+        }
+      }
       void confirmEdit(g)
     }
 
@@ -239,8 +367,19 @@ export default defineComponent({
       editingKey,
       editingText,
       editInput,
+      dirEditing,
+      dirPopPlacement,
+      dirPopStyle,
+      dirPopArrowLeft,
+      filteredDirPaths,
+      dirHighlight,
+      dirNavigated,
       isEditable,
       startEdit,
+      onEditInput,
+      onDirArrow,
+      onDirHover,
+      pickDirCandidate,
       commitDraft,
       cancelEdit,
       confirmEdit,
@@ -251,7 +390,8 @@ export default defineComponent({
       refresh,
       icons: ICONS,
       kinds: KINDS,
-      starPath: ICON.spark
+      starPath: ICON.spark,
+      heartFolderIcon: ICON.heartFolder
     }
   }
 })

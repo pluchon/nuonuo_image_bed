@@ -98,4 +98,22 @@
       cursor: default;
     }
   }
+
+  &__clear {
+    height: 34px;
+    padding: 0 18px;
+    border-radius: 999px;
+    border: 1px solid var(--a-line2);
+    background: var(--look-card-bg);
+    color: var(--a-ink);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+
+    &:hover {
+      background: var(--a08);
+      border-color: var(--a-line);
+    }
+  }
 }

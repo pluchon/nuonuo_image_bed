@@ -29,12 +29,13 @@
       <div v-else-if="gallery.loaded && gallery.items.length === 0" class="gallery__empty nn-appear">
         <NonoArt pose="empty" />
         <span class="gallery__text">{{ emptyText }}</span>
+        <button v-if="hasActiveFilters" class="gallery__clear" type="button" @click="clearFilters">清空筛选</button>
         <button v-if="showUntaggedLink" class="gallery__untagged" type="button" @click="showUntagged">查看未打标签的图片</button>
       </div>
-      <!-- 换视图或筛选条件时网格整体淡入（扫描中的刷新不换 key，不闪） -->
-      <ImageGrid v-else-if="gallery.items.length > 0" :key="gallery.queryKey" class="nn-appear" />
+      <!-- 切换视图与筛选时保持网格挂载，仅在 queryKey 变化时于内部重置滚动与折叠态，消除闪白 -->
+      <ImageGrid v-else-if="gallery.items.length > 0" />
     </main>
-    <RightPanel v-if="gallery.items.length" :key="viewStore.panelKey" class="gallery__side" :open="viewStore.panelOpen">
+    <RightPanel v-if="gallery.items.length" :key="panelInstanceKey" class="gallery__side" :open="viewStore.panelOpen">
       <DetailPanel />
     </RightPanel>
     <ConfirmDialog

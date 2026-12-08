@@ -137,6 +137,19 @@
         <span class="filter-bar__box" aria-hidden="true">{{ gallery.onlyHere ? '✓' : '' }}</span>仅当前目录
       </button>
     </template>
+
+    <template v-if="showRecomputeDirs">
+      <span class="filter-bar__sep" aria-hidden="true" />
+      <button class="filter-bar__recompute" type="button" :disabled="suggest.busy" @click="suggest.recomputeDirs()">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+          <path d="M16 16h5v5" />
+        </svg>
+        按现行目录重算
+      </button>
+    </template>
   </div>
 
   <!-- 已选条件和图片数（只按名字搜的视图不放这一行） -->

@@ -3,7 +3,7 @@
     <!-- 多选：批量面板 -->
     <BatchPanel v-if="gallery.multi" />
 
-    <template v-else-if="detail">
+    <template v-else-if="previewItem">
       <div v-if="notice" class="detail-panel__notice" :class="`detail-panel__notice--${notice.kind}`" role="alert">
         <div class="detail-panel__notice-title">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 8v5M12 16.5h.01M10.3 3.9L2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z" /></svg>{{ notice.title }}
@@ -12,9 +12,9 @@
       </div>
 
       <div class="detail-panel__preview">
-        <img v-if="detail.thumb === 'READY'" :key="detail.hash" class="detail-panel__pic nn-appear" :class="{ 'detail-panel__pic--off': location?.offline }" :src="thumbUrl(detail.hash)" alt="" draggable="false" />
+        <img v-if="previewItem.thumb === 'READY'" class="detail-panel__pic" :class="{ 'detail-panel__pic--off': previewOffline }" :src="thumbUrl(previewItem.hash)" alt="" draggable="false" />
         <svg v-else width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="9" cy="9" r="2" /><path d="M21 15l-5-5L5 21" /></svg>
-        <div v-if="look.isActive(detail.imageId)" class="detail-panel__loading" role="status" aria-label="重新识别中">
+        <div v-if="look.isActive(previewItem.imageId)" class="detail-panel__loading" role="status" aria-label="重新识别中">
           <span class="detail-panel__spinner" />
         </div>
         <button class="detail-panel__zoom" type="button" aria-label="查看大图" @click="onZoomClick"></button>
@@ -22,14 +22,15 @@
           class="detail-panel__del"
           type="button"
           aria-label="删除"
-          :disabled="!!location?.offline"
+          :disabled="previewOffline"
           @click="gallery.askDelete()"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
         </button>
       </div>
 
-      <!-- “AI 建议”视图里：诺诺的建议 -->
+      <template v-if="detail">
+        <!-- “AI 建议”视图里：诺诺的建议 -->
       <AiSuggestCard v-if="aiView" :image-id="detail.imageId" :is-r18="detail.isR18" />
 
       <div class="detail-panel__block">
@@ -186,6 +187,7 @@
           <span>{{ importText }}</span>
         </div>
       </div>
+      </template>
     </template>
 
     <span v-else-if="gallery.detailError" class="detail-panel__error">{{ gallery.detailError }}</span>

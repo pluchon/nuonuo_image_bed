@@ -15,6 +15,7 @@ import { addImageTag, fetchCommonTags, removeImageTag, renameImage, setImagesR18
 import { copyImageToClipboard, deleteImages, undoDelete } from '@/api/files'
 import { fetchGallery, fetchImageDetail } from '@/api/gallery'
 import { DEFAULT_ZOOM, ROW_HEIGHTS } from '@/utils/gridLayout'
+import { computeGroupToggle, MAX_SELECTION } from '@/utils/gallerySelection'
 import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
 import { useTagsStore } from './tags'
@@ -22,8 +23,7 @@ import { useToastStore } from './toast'
 import { useTransferStore } from './transfer'
 import { useViewStore } from './view'
 
-// 一次最多选多少张
-export const MAX_SELECTION = 200
+export { MAX_SELECTION }
 // 缩略图档位存在本机（每台电脑自己的习惯）
 const ZOOM_KEY = 'ltm.zoom'
 
@@ -173,10 +173,9 @@ export const useGalleryStore = defineStore('gallery', {
       }
       return { ...base, view: v.view, dirs: v.view === 'untagged' ? dirs : undefined }
     },
-    // 切换视图时先撤下旧结果，避免新目录查询缓慢或失败时仍能操作上一目录的图片。
+    // 切换视图或清空筛选时重置条件，保留旧列表直到新查询返回后再原子替换，避免卸载网格闪出空白帧。
     resetFilters(): void {
       invalidateDetailCache()
-      this.items = []
       this.loaded = false
       this.error = ''
       this.q = ''
@@ -207,7 +206,8 @@ export const useGalleryStore = defineStore('gallery', {
         this.error = ''
         this.loaded = true
         const key = JSON.stringify(query)
-        if (key !== this.lastQuery) {
+        const queryChanged = key !== this.lastQuery
+        if (queryChanged) {
           this.lastQuery = key
           this.queryKey += 1
         }
@@ -223,16 +223,20 @@ export const useGalleryStore = defineStore('gallery', {
           }
           void this.loadDetail()
         } else {
-          const at = oldIndex >= 0 ? Math.min(oldIndex, items.length - 1) : 0
+          const at = !queryChanged && oldIndex >= 0 ? Math.min(oldIndex, items.length - 1) : 0
           this.selectOne(items[at]?.imageId ?? null)
         }
       } catch (err) {
         if (seq === querySeq) {
-          if (!this.loaded) this.selectOne(null)
+          const wasLoaded = this.loaded
+          if (!wasLoaded) {
+            this.items = []
+            this.selectOne(null)
+          }
           this.error = errText(err)
           this.loaded = true
-          // 列表里还留着上一次的图时，不能悄悄显示旧结果：提示出来
-          if (this.items.length > 0) {
+          // 同视图刷新失败且列表里还留着上一次的图时，提示出来
+          if (wasLoaded && this.items.length > 0) {
             useToastStore().show(`图片列表没刷新：${this.error}`, 'error')
           }
         }
@@ -354,33 +358,29 @@ export const useGalleryStore = defineStore('gallery', {
     },
     // 选择本月 / 取消选择本月
     toggleGroup(ids: number[]): void {
-      const selectedSet = this.selectedSet
-      const allOn = ids.length > 0 && selectedSet.size >= ids.length && ids.every((id) => selectedSet.has(id))
-      if (allOn) {
-        const idSet = new Set(ids)
-        const rest = this.selected.filter((id) => !idSet.has(id))
-        if (rest.length === 0) {
-          this.selectOne(ids[0])
-        } else {
-          const restSet = new Set(rest)
-          this.selected = rest
-          this.primary = this.primary !== null && restSet.has(this.primary) ? this.primary : rest[0]
-          void this.loadDetail()
-        }
+      const result = computeGroupToggle(ids, this.selected, this.primary, this.multi)
+      if (!result) {
         return
       }
-      const seen = new Set<number>(this.multi ? this.selected : [])
-      const merged: number[] = [...seen]
-      for (const id of ids) {
-        if (!seen.has(id)) {
-          seen.add(id)
-          merged.push(id)
-          if (merged.length > MAX_SELECTION) {
-            break
-          }
+      if (result.mode === 'deselect') {
+        if (result.selected.length === 1 && result.primary !== null) {
+          this.selectOne(result.primary)
+          return
         }
+        this.selected = result.selected
+        this.primary = result.primary
+        void this.loadDetail()
+        return
       }
-      this.setMany(merged, ids[0])
+      if (result.exceededLimit) {
+        useToastStore().show(`一次最多选 ${MAX_SELECTION} 张`, 'error')
+      }
+      if (result.selected.length === 0) {
+        return
+      }
+      this.selected = result.selected
+      this.primary = result.primary
+      void this.loadDetail()
     },
     // Esc：回到单选
     collapse(): void {

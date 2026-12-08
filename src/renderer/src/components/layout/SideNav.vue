@@ -23,7 +23,7 @@
             :class="{ 'side-nav__row--drop': gallery.dropKey === row.key }"
             @contextmenu="onContextMenu(row, $event)"
             @dragover="onDragOver(row, $event)"
-            @dragleave="onDragLeave(row)"
+            @dragleave="onDragLeave(row, $event)"
             @drop="onDrop(row, $event)"
           >
             <span
@@ -36,14 +36,15 @@
             <button
               class="side-nav__item"
               :class="{ 'side-nav__item--on': isActiveRow(row), 'side-nav__item--tree': row.tree }"
-              :style="row.depth ? { marginLeft: `${row.depth * 14 + 2}px`, paddingLeft: '2px' } : undefined"
+              :style="itemStyle(row)"
               type="button"
               :disabled="row.disabled"
               :aria-current="isActiveRow(row) ? 'page' : undefined"
+              :aria-expanded="row.tree && row.hasChildren ? row.expanded : undefined"
               @click="onRowClick(row)"
             >
               <span
-                v-if="row.tree"
+                v-if="row.tree && (row.depth === 0 || row.hasChildren)"
                 class="side-nav__caret"
                 :class="{ 'side-nav__caret--open': row.expanded }"
                 :style="{ visibility: row.hasChildren ? 'visible' : 'hidden' }"
@@ -54,22 +55,27 @@
               >
                 <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
               </span>
-              <svg
-                class="side-nav__icon"
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                :stroke="isActiveRow(row) ? 'var(--a-ink)' : row.ink"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                aria-hidden="true"
-              >
-                <path :d="row.icon" />
-              </svg>
-              <span class="side-nav__label" :style="row.labelInk ? { color: row.labelInk } : undefined">{{ row.label }}</span>
-              <span class="side-nav__count" :style="row.countInk ? { color: row.countInk } : undefined">{{ row.count }}</span>
+              <span class="side-nav__content">
+                <span v-if="isActiveRow(row)" class="side-nav__corners" aria-hidden="true">
+                  <i /><i /><i /><i />
+                </span>
+                <svg
+                  class="side-nav__icon"
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  :stroke="isActiveRow(row) ? 'var(--a-ink)' : row.ink"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <path :d="row.icon" />
+                </svg>
+                <span class="side-nav__label" :style="row.labelInk ? { color: row.labelInk } : undefined">{{ row.label }}</span>
+                <span class="side-nav__count" :style="row.countInk ? { color: row.countInk } : undefined">{{ row.count }}</span>
+              </span>
             </button>
           </div>
 
@@ -83,7 +89,7 @@
             />
             <label
               class="side-nav__edit"
-              :style="{ marginLeft: row.depth ? `${row.depth * 14 + 2}px` : '0px', borderColor: folders.draftOver ? 'var(--c-b-A23D62)' : row.ink }"
+              :style="{ marginLeft: row.depth ? `${row.depth * 16 + 6}px` : '0px', borderColor: folders.draftOver ? 'var(--c-b-A23D62)' : row.ink }"
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" :stroke="row.ink" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="side-nav__icon">
                 <path :d="row.icon" />

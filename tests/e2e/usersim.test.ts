@@ -241,7 +241,6 @@ describe('模拟用户全流程', () => {
     await expect.poll(() => existsSync(join(dirs.library, '收藏', 'img-2.jpg'))).toBe(false)
 
     await nav(page, 'pics').click()
-    await page.locator('.side-nav__row').filter({ has: nav(page, 'pics') }).locator('.side-nav__caret').click()
     await page.waitForSelector('.side-nav__label:text-is("trip")')
     await dragToFolder(page, page.locator('.tile:has-text("img-1.jpg")'), page.locator('.side-nav__row:has(.side-nav__label:text-is("trip"))'))
     await page.click('.confirm-dlg__ok')
