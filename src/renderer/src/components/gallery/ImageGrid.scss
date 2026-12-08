@@ -349,6 +349,14 @@
     }
   }
 
+  // 暂存箱已归档图：淡绿发丝描边与柔和微光，选中态 --on 与剪切态 --cut 自然覆盖
+  &--archived {
+    border-color: color-mix(in srgb, var(--c-b-3F8F7B) 55%, transparent);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--c-b-3F8F7B) 20%, transparent),
+      0 8px 18px -12px color-mix(in srgb, var(--c-b-3F8F7B) 40%, transparent);
+  }
+
   &--on {
     border-color: var(--a);
     background: rgba(var(--w), 0.78);

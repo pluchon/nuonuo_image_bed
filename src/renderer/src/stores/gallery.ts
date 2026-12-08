@@ -12,10 +12,11 @@ import {
 } from '@shared/api'
 import type { SortKey } from '@shared/settings'
 import { addImageTag, fetchCommonTags, removeImageTag, renameImage, setImagesR18 } from '@/api/edit'
-import { copyImageToClipboard, deleteImages, undoDelete } from '@/api/files'
+import { deleteImages, undoDelete } from '@/api/files'
 import { fetchGallery, fetchImageDetail } from '@/api/gallery'
 import { DEFAULT_ZOOM, ROW_HEIGHTS } from '@/utils/gridLayout'
 import { computeGroupToggle, MAX_SELECTION } from '@/utils/gallerySelection'
+import { copyImageWithFeedback } from '@/composables/copyImage'
 import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
 import { useTagsStore } from './tags'
@@ -128,11 +129,12 @@ export const useGalleryStore = defineStore('gallery', {
     lastQuery: ''
   }),
   getters: {
-    // 只按图片名搜、不放排序和 R-18 的视图：源目录、还没打标签、最近导入
+    // 只按图片名搜、不放排序和 R-18 的视图：源目录、还没打标签、最近导入、AI 建议、暂存箱
     nameOnly(): boolean {
       const v = useViewStore()
-      return v.view === 'untagged' || v.view === 'recent' || v.view === 'ai' || (v.view === 'dir' && v.dir?.kind === 'source')
+      return v.view === 'untagged' || v.view === 'recent' || v.view === 'ai' || v.view === 'inbox' || (v.view === 'dir' && v.dir?.kind === 'source')
     },
+    isInbox: (): boolean => useViewStore().view === 'inbox',
     multi: (s): boolean => s.selected.length >= 2,
     selectedSet: (s): ReadonlySet<number> => new Set(s.selected),
     isSelected(): (id: number) => boolean {
@@ -170,6 +172,9 @@ export const useGalleryStore = defineStore('gallery', {
       }
       if (v.view === 'all' || v.view === 'r18') {
         return { ...base, view: v.view, onlyR18: v.view === 'all' && this.onlyR18, tagIds, dirs, more }
+      }
+      if (v.view === 'inbox') {
+        return { ...base, view: 'inbox' }
       }
       return { ...base, view: v.view, dirs: v.view === 'untagged' ? dirs : undefined }
     },
@@ -705,16 +710,11 @@ export const useGalleryStore = defineStore('gallery', {
         toast.show('一次只能复制一张图，多张请用“复制到…”', 'error')
         return
       }
-      const fileId = this.primaryItem?.fileId
-      if (fileId === undefined) {
+      const item = this.primaryItem
+      if (!item) {
         return
       }
-      try {
-        await copyImageToClipboard(fileId)
-        toast.show('已复制图片')
-      } catch (err) {
-        toast.show(errText(err), 'error')
-      }
+      await copyImageWithFeedback(item.fileId, item, { successText: '已复制图片' })
     },
     // 开始拖：拖的是选中的那组（按住的图在选中里），否则只拖这一张
     startDrag(id: number): number[] {

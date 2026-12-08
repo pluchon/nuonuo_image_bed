@@ -55,7 +55,8 @@ export const AI_IPC_CHANNELS = {
   reorganizeResetToSource: 'reorganize:resetToSource',
   reorganizeRelook: 'reorganize:relook',
   reorganizeResetOne: 'reorganize:resetOne',
-  reorganizeRelookOne: 'reorganize:relookOne'
+  reorganizeRelookOne: 'reorganize:relookOne',
+  reorganizeRelookMany: 'reorganize:relookMany'
 } as const
 
 // 诺诺助手：是否配置了百炼 API Key
@@ -400,6 +401,14 @@ export interface ReorganizeResetResultVO {
 // 重新整理“重新 AI 整理”的入队结果
 export interface ReorganizeRelookResultVO {
   enqueued: number
+}
+
+// 批量主动“看一看”的入队与跳过统计
+export interface ReorganizeRelookManyResultVO {
+  enqueued: number
+  skippedR18: number
+  skippedUnrated: number
+  skippedOpen: number
 }
 
 // 批好的方案最多几个目录、每个目录最多几个词

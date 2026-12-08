@@ -2,6 +2,7 @@ import { and, eq, gte, inArray, or, sql, type SQL } from 'drizzle-orm'
 import { type AppDatabase } from '../db/client'
 import { aiJob, image, imageAiResult, imageTag } from '../db/schema'
 import { col } from '../db/sqlUtil'
+import { inLibraryRootSql } from './imagePredicates'
 
 export type AiResultEntity = typeof imageAiResult.$inferSelect
 export type AiJobEntity = typeof aiJob.$inferSelect
@@ -65,6 +66,7 @@ export function lookCandidateWhere(since: Date, again: boolean): SQL | undefined
   const queued = sql`exists (select 1 from ${aiJob} where ${col(aiJob.imageId)} = ${col(image.id)} and ${col(aiJob.kind)} = 'LOOK'${live})`
   return and(
     eq(image.deleteState, 0),
+    inLibraryRootSql,
     eq(image.isR18, false),
     gte(image.createTime, since),
     or(eq(image.ratingSource, 'MANUAL'), and(eq(image.ratingSource, 'MODEL'), inArray(image.rating, ['GENERAL', 'SENSITIVE']))),

@@ -543,6 +543,39 @@
     color: var(--c-i-2E2440);
   }
 
+  &__hotkey {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--a-line);
+    background: var(--settings-wash);
+    color: var(--a-ink);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    transition:
+      border-color 0.15s,
+      background 0.15s;
+
+    &:hover {
+      border-color: var(--a);
+    }
+
+    &--recording {
+      border-color: var(--a);
+      background: var(--a-soft);
+    }
+  }
+
+  &__hotkey-tip {
+    font-size: 12px;
+    color: var(--a-ink);
+  }
+
   &__kbd {
     min-width: 22px;
     height: 24px;

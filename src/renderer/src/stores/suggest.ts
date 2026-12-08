@@ -7,9 +7,13 @@ import { useToastStore } from './toast'
 // “AI 建议”视图里多张图一起采用或不要：一组、多选、键盘快审（A / X）
 export const useSuggestStore = defineStore('suggest', {
   state: () => ({
-    busy: false
+    busy: false,
+    revision: 0
   }),
   actions: {
+    bumpRevision(): void {
+      this.revision += 1
+    },
     // 一起处理这些图的全部建议；处理完的图离开列表，选中移到下一张
     async decide(imageIds: number[], accept: boolean): Promise<void> {
       if (this.busy || imageIds.length === 0) {

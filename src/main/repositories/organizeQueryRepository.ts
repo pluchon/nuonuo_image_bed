@@ -85,7 +85,13 @@ export async function findOrganizeTerms(includePending = false): Promise<Organiz
     `WITH todo AS (
        SELECT i.id FROM image i
        WHERE i.delete_state = 0 AND i.is_r18 = false
-         AND EXISTS (SELECT 1 FROM image_file f WHERE f.image_id = i.id AND f.delete_state = 0 AND f.status = 'NORMAL')
+         AND (
+           EXISTS (SELECT 1 FROM image_file f JOIN library_root r ON r.id = f.root_id
+                   WHERE f.image_id = i.id AND f.delete_state = 0 AND f.status = 'NORMAL'
+                     AND r.delete_state = 0 AND r.kind = 'SOURCE')
+           OR EXISTS (SELECT 1 FROM image_ai_result a
+                      WHERE a.image_id = i.id AND a.delete_state = 0 AND a.kind = 'IDENTIFY')
+         )
          AND NOT EXISTS (SELECT 1 FROM image_file f JOIN library_root r ON r.id = f.root_id
                          WHERE f.image_id = i.id AND f.delete_state = 0 AND f.status = 'NORMAL' AND r.delete_state = 0 AND r.kind = 'CATEGORY')
          ${pendingFilter}

@@ -104,6 +104,7 @@
                 'tile--on': gallery.isSelected(t.id),
                 'tile--multi': gallery.multi,
                 'tile--cut': transfer.cutSet.has(t.id),
+                'tile--archived': gallery.isInbox && item(t.id).archived === true,
                 'tile--charging': chargingIds.has(t.id),
                 'tile--drag-ready': dragReadyIds.has(t.id)
               }"

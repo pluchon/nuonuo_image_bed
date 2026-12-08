@@ -187,6 +187,12 @@ export default defineComponent({
         }
       }
     )
+    watch(
+      () => suggest.revision,
+      () => {
+        void load()
+      }
+    )
 
     const startEdit = async (g: AiSuggestionVO): Promise<void> => {
       if (busy.value || refreshing.value || !isEditable(g.kind)) {

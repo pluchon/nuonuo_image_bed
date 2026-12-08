@@ -9,6 +9,7 @@ import { getLogger } from '../common/logger'
 import { isWithin } from '../common/pathUtil'
 import { findActiveRootsByKind } from '../repositories/libraryRootRepository'
 import { categoryHomeOf } from './categoryHome'
+import { inboxHomeOf } from './inboxHome'
 import { childDirs, hasChildDirs } from './libraryService'
 
 const log = getLogger('folder')
@@ -28,7 +29,11 @@ async function driveReady(root: string): Promise<boolean> {
 }
 
 // 列出导入对话框的一层：parent 为空时列盘符，否则列它下面的子文件夹，并标出哪些不能选
-export async function listFolders(parent: string | null, categoryHomeOverride: string | null): Promise<FolderNodeVO[]> {
+export async function listFolders(
+  parent: string | null,
+  categoryHomeOverride: string | null,
+  inboxHomeOverride: string | null = null
+): Promise<FolderNodeVO[]> {
   if (parent === null) {
     const drives = await Promise.all(
       DRIVE_LETTERS.map(async (letter) => ((await driveReady(`${letter}:\\`)) ? letter : null))
@@ -58,12 +63,21 @@ export async function listFolders(parent: string | null, categoryHomeOverride: s
   if (!names) {
     throw new BizError('NOT_FOUND', `文件夹不存在：${base}`)
   }
-  const home = await categoryHomeOf(categoryHomeOverride)
-  const sources = (await findActiveRootsByKind('SOURCE')).map((r) => r.path)
+  const [home, inboxHome, sources] = await Promise.all([
+    categoryHomeOf(categoryHomeOverride),
+    inboxHomeOf(inboxHomeOverride),
+    findActiveRootsByKind('SOURCE').then((rows) => rows.map((r) => r.path))
+  ])
   return Promise.all(
     names.map(async (name) => {
       const path = join(base, name)
-      return { path, label: name, isDrive: false, hasChildren: await hasChildDirs(path), lock: lockOf(path, home, sources) }
+      return {
+        path,
+        label: name,
+        isDrive: false,
+        hasChildren: await hasChildDirs(path),
+        lock: lockOf(path, home, sources, inboxHome)
+      }
     })
   )
 }
@@ -120,15 +134,15 @@ export async function transferRoots(categoryHomeOverride: string | null): Promis
   return { sources, categories, home }
 }
 
-// 不能选的原因：就是图库文件夹（或在它里面）/ 在已导入的源目录里 / 包含了已导入的源目录或图库文件夹
-export function lockOf(path: string, home: string, sources: string[]): FolderNodeVO['lock'] {
-  if (isWithin(home, path)) {
+// 不能选的原因：就是图库文件夹或随手存（或在它们里面）/ 在已导入的源目录里 / 包含了已导入的源目录、图库文件夹或随手存
+export function lockOf(path: string, home: string, sources: string[], inboxHome?: string): FolderNodeVO['lock'] {
+  if (isWithin(home, path) || (inboxHome && isWithin(inboxHome, path))) {
     return 'LIBRARY'
   }
   if (sources.some((s) => isWithin(s, path))) {
     return 'IMPORTED'
   }
-  if (isWithin(path, home) || sources.some((s) => isWithin(path, s))) {
+  if (isWithin(path, home) || (inboxHome && isWithin(path, inboxHome)) || sources.some((s) => isWithin(path, s))) {
     return 'HOLDS'
   }
   return null

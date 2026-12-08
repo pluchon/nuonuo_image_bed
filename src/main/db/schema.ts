@@ -35,8 +35,8 @@ export const ratingEnum = pgEnum('rating', ['UNKNOWN', 'GENERAL', 'SENSITIVE', '
 export const ratingSourceEnum = pgEnum('rating_source', ['MODEL', 'MANUAL'])
 // 文件位置状态：DELETED 表示已删进系统回收站
 export const fileStatusEnum = pgEnum('file_status', ['NORMAL', 'MISSING', 'DELETED'])
-// 目录类型：源目录（导入的原始目录）或类目录（应用管理的图库文件夹，只有一条）
-export const rootKindEnum = pgEnum('root_kind', ['SOURCE', 'CATEGORY'])
+// 目录类型：源目录（导入的原始目录）、类目录（应用管理的图库文件夹，只有一条）或随手存暂存箱（只有一条）
+export const rootKindEnum = pgEnum('root_kind', ['SOURCE', 'CATEGORY', 'INBOX'])
 // 标签来源：手动或云端视觉模型
 export const tagSourceEnum = pgEnum('tag_source', ['MANUAL', 'VLM'])
 // 标签状态：AI 给出的先是建议，确认后才生效
@@ -88,7 +88,8 @@ export const libraryRoot = pgTable(
   },
   (t) => [
     uniqueIndex('uk_library_root_path').on(sql`lower(${t.path})`).where(sql`${t.deleteState} = 0`),
-    uniqueIndex('uk_library_root_category').on(t.kind).where(sql`${t.deleteState} = 0 and ${t.kind} = 'CATEGORY'`)
+    uniqueIndex('uk_library_root_category').on(t.kind).where(sql`${t.deleteState} = 0 and ${t.kind} = 'CATEGORY'`),
+    uniqueIndex('uk_library_root_inbox').on(t.kind).where(sql`${t.deleteState} = 0 and ${t.kind} = 'INBOX'`)
   ]
 )
 

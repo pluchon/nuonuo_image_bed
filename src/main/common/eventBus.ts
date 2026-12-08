@@ -1,4 +1,4 @@
-import type { FileOpDoneVO, LookStateVO, OrganizeStateVO, RatingProgressVO, ScanStateVO } from '@shared/api'
+import type { FileOpDoneVO, InboxIngestStateVO, LookStateVO, OrganizeStateVO, RatingProgressVO, ScanStateVO } from '@shared/api'
 
 /**
  * 主进程跨服务强类型事件契约（解耦服务与窗口广播及下游任务触发）。
@@ -11,6 +11,7 @@ export type MainAppEvents = {
   'ai:suggested': null
   'organize:state': OrganizeStateVO
   'fileOp:done': FileOpDoneVO
+  'inbox:state': InboxIngestStateVO
   'library:invalidated': undefined
   'system:suspended': boolean
 }

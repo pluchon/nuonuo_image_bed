@@ -3,7 +3,16 @@ import { RANGE_LIMITS, type AiCredentialKey, type AppSettings } from '@shared/se
 import type { SettingsTab } from '@/stores/settings'
 import { formatBytes } from './useSettingsBackup'
 
-export type BoolKey = 'glass' | 'groupByMonth' | 'autostart' | 'confirmDelete' | 'r18Blur' | 'autoScan' | 'watchChanges'
+export type BoolKey =
+  | 'glass'
+  | 'groupByMonth'
+  | 'autostart'
+  | 'confirmDelete'
+  | 'r18Blur'
+  | 'showDropDock'
+  | 'quickSaveHotkeyEnabled'
+  | 'autoScan'
+  | 'watchChanges'
 export type RangeKey = 'backgroundDim' | 'panelClarity' | 'glassBlur'
 
 interface Opt {
@@ -22,6 +31,7 @@ export type SettingRow =
   | { type: 'credential'; label: string; key: AiCredentialKey }
   | { type: 'value'; label: string; value: string; btn?: string; run?: () => void }
   | { type: 'update'; label: string }
+  | { type: 'hotkey'; label: string; value: string }
   | { type: 'kbd'; label: string; keys: string[] }
 
 export interface SettingGroup {
@@ -95,6 +105,16 @@ export function buildSettingsGroups(p: BuildGroupsParams): SettingGroup[] {
           rows: [
             { type: 'toggle', label: '开机自动启动', key: 'autostart' },
             seg('关闭窗口时', s.closeAction, [['quit', '退出应用'], ['tray', '最小化到托盘']], (x) => p.save({ closeAction: x as AppSettings['closeAction'] }))
+          ]
+        },
+        {
+          title: '随手存',
+          rows: [
+            { type: 'toggle', label: '在屏幕右下角常驻显示「随手存」悬浮入口', key: 'showDropDock' },
+            { type: 'toggle', label: '启用全局快捷键一键存剪贴板图片', key: 'quickSaveHotkeyEnabled' },
+            ...(s.quickSaveHotkeyEnabled
+              ? [{ type: 'hotkey', label: '全局随手存快捷键', value: s.quickSaveHotkey } as SettingRow]
+              : [])
           ]
         },
         {

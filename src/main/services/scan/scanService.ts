@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { readdir } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { ScanProgressVO, ScanResultVO, ScanStateVO } from '@shared/api'
 import type { AppSettings } from '@shared/settings'
@@ -269,14 +269,23 @@ async function drain(): Promise<boolean> {
   return true
 }
 
-// 这次要扫的目录：扫全部时先确保类目录登记过
+// 这次要扫的目录：扫全部时先确保类目录登记过；若随手存目录存在且可访问，一并纳入同步磁盘手动变更
 async function rootsOf(job: ScanJob): Promise<LibraryRootEntity[]> {
   if (!config) {
     throw new Error('扫描服务还没配置')
   }
   if (job.rootId === null) {
     await ensureCategoryRoot(config.categoryHomeOverride)
-    return findActiveRoots()
+    const active = await findActiveRoots()
+    const out: LibraryRootEntity[] = []
+    for (const root of active) {
+      if (root.kind === 'INBOX') {
+        const reachable = await stat(root.path).then((s) => s.isDirectory()).catch(() => false)
+        if (!reachable) continue
+      }
+      out.push(root)
+    }
+    return out
   }
   const root = await findActiveRootById(job.rootId)
   if (!root) {

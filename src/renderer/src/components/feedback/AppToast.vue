@@ -1,7 +1,11 @@
 <template>
-  <div v-if="toast.visible" :key="toast.seq" class="app-toast" :class="{ 'app-toast--error': isError }" role="status">
+  <div v-if="toast.visible" :key="toast.seq" class="app-toast" :class="{ 'app-toast--error': isError, 'app-toast--loading': isLoading }" role="status">
     <span class="app-toast__icon" aria-hidden="true">
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path :d="isError ? 'M12 7v6M12 17h.01' : 'M6 12.5l4 4 8-9'" /></svg>
+      <svg v-if="isLoading" class="app-toast__spinner" width="14" height="14" viewBox="0 0 24 24" fill="none">
+        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity="0.28" stroke-width="2.8" />
+        <path d="M12 3a9 9 0 0 1 9 9" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" />
+      </svg>
+      <svg v-else width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path :d="isError ? 'M12 7v6M12 17h.01' : 'M6 12.5l4 4 8-9'" /></svg>
     </span>
     <span class="app-toast__text">{{ toast.text }}</span>
     <template v-if="isError">
@@ -10,7 +14,7 @@
     </template>
     <template v-else-if="toast.undoable">
       <span class="app-toast__sep" aria-hidden="true" />
-      <button class="app-toast__btn app-toast__btn--undo" type="button" @click="toast.undo()">撤销</button>
+      <button class="app-toast__btn app-toast__btn--undo" type="button" @click="toast.undo()">{{ toast.actionLabel }}</button>
     </template>
     <span v-else class="app-toast__pad" aria-hidden="true" />
   </div>

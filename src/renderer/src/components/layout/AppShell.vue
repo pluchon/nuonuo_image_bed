@@ -1,5 +1,5 @@
 <template>
-  <div class="app-shell" @dragover="onWindowDragOver" @drop="onWindowDrop">
+  <div class="app-shell" @dragover="onWindowDragOver" @dragleave="onWindowDragLeave" @drop="onWindowDrop">
     <div class="app-shell__body">
       <SideNav />
       <TagsView v-if="viewStore.page === 'tags'" />

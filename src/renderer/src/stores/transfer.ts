@@ -7,8 +7,9 @@ import type {
   TransferResultVO,
   TransferRootsVO
 } from '@shared/api'
-import { copyImageToClipboard, copyImages, fetchTransferRoots, moveImages, undoDelete, undoTransfer } from '@/api/files'
+import { copyImages, fetchTransferRoots, moveImages, undoDelete, undoTransfer } from '@/api/files'
 import { fetchImageDetail } from '@/api/gallery'
+import { copyImageWithFeedback } from '@/composables/copyImage'
 import { useGalleryStore } from './gallery'
 import { useLibraryStore } from './library'
 import { useSettingsStore } from './settings'
@@ -156,10 +157,10 @@ export const useTransferStore = defineStore('transfer', {
         return
       }
       if (!gallery.multi && gallery.primaryItem?.fileId !== undefined) {
-        try {
-          await copyImageToClipboard(gallery.primaryItem.fileId)
-        } catch (err) {
-          toast.show(errText(err), 'error')
+        const ok = await copyImageWithFeedback(gallery.primaryItem.fileId, gallery.primaryItem, {
+          suppressSuccessToast: true
+        })
+        if (!ok) {
           return
         }
       }

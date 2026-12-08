@@ -16,6 +16,7 @@ import { isLookBusy, pauseLookForSuspend, resumeLookAfterSuspend, stopLook } fro
 import { isOrganizing, restoreOrganize, resumeOrganize } from '../services/ai/organizeService'
 import { isResettingOrganized } from '../services/ai/reorganizeService'
 import { ensureCategoryRoot } from '../services/categoryHome'
+import { whenInboxIdle } from '../services/inbox/inboxService'
 import { bootDatabase, shutdownDatabase, type DatabaseLocation } from '../services/databaseService'
 import { flushPendingDeletes, recoverFileOps, settleFileOps } from '../services/fileOps/fileOpsService'
 import {
@@ -182,6 +183,7 @@ export function createAppContainer(options: AppContainerOptions): AppContainer {
     await ports.fileOps.stopWatching().catch((err: unknown) => log.warn('恢复前停止目录监听失败', err))
     await flushPendingDeletes().catch((err: unknown) => log.warn('恢复前执行删除失败', err))
     await settleFileOps().catch((err: unknown) => log.warn('恢复前等待文件操作失败', err))
+    await whenInboxIdle().catch((err: unknown) => log.warn('恢复前等待随手存完成失败', err))
     stopScan()
     await whenScanIdle().catch((err: unknown) => log.warn('恢复前等待扫描结束失败', err))
     await stopDreaming().catch((err: unknown) => log.warn('恢复前停止做梦失败', err))
@@ -242,6 +244,8 @@ export function createAppContainer(options: AppContainerOptions): AppContainer {
       .catch((err: unknown) => log.error('退出前执行删除失败', err))
       .then(() => stopScanAndWait())
       .catch((err: unknown) => log.error('停止扫描失败', err))
+      .then(() => whenInboxIdle())
+      .catch((err: unknown) => log.error('等待随手存完成失败', err))
       .then(() => stopDreaming())
       .then(() => ports.rating.stop())
       .catch((err: unknown) => log.error('停止本地分级失败', err))

@@ -10,6 +10,7 @@ import {
   SCAN_FORMATS,
   SKIP_SMALL_OPTIONS,
   SORT_KEYS,
+  isValidQuickSaveHotkey,
   type AppSettings,
   type SettingKey
 } from '@shared/settings'
@@ -64,6 +65,8 @@ const dirPath: Validator = (v) => {
 // 自定义背景图文件名：空值表示没有
 const bgName: Validator = (v) => (v === null ? null : typeof v === 'string' && CUSTOM_BACKGROUND_NAME.test(v) ? v : undefined)
 
+const hotkey: Validator = (v) => (typeof v === 'string' && isValidQuickSaveHotkey(v) ? v.trim() : undefined)
+
 const VALIDATORS: Record<SettingKey, Validator> = {
   appearance: oneOf(APPEARANCE_MODES),
   accent: oneOf(ACCENT_COLORS),
@@ -79,6 +82,9 @@ const VALIDATORS: Record<SettingKey, Validator> = {
   confirmDelete: bool,
   r18Blur: bool,
   defaultSort: oneOf(SORT_KEYS),
+  showDropDock: bool,
+  quickSaveHotkeyEnabled: bool,
+  quickSaveHotkey: hotkey,
   autoScan: bool,
   watchChanges: bool,
   scanFormats: formats,

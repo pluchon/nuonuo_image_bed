@@ -255,7 +255,8 @@ function makeDetail(item: GalleryItemVO): ImageDetailVO {
         missing: false,
         offline: false
       }
-    ]
+    ],
+    hasLooked: false
   }
 }
 

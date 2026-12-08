@@ -1,9 +1,10 @@
 import { computed, defineComponent, ref } from 'vue'
-import { cleanupArchivedSources, undoDelete } from '@/api/files'
 import { thumbUrl } from '@/api/gallery'
+import { relookManyImages } from '@/api/organize'
 import { useTagInputSuggest } from '@/composables/useTagInputSuggest'
 import { useAssistantStore } from '@/stores/assistant'
 import { useGalleryStore } from '@/stores/gallery'
+import { useLookStore } from '@/stores/look'
 import { useSettingsStore } from '@/stores/settings'
 import { useSuggestStore } from '@/stores/suggest'
 import { useTagsStore } from '@/stores/tags'
@@ -15,18 +16,26 @@ import { useViewStore } from '@/stores/view'
 // 叠放的缩略图最多显示几张
 const THUMBS_SHOWN = 4
 
-// 多选时的批量面板：已选张数、叠放缩略图、共同标签（可一起移除）、一起加标签（支持联想与分类选择）、全部标 / 取消 R-18、双图并排对比与文件操作
+// 多选时的批量面板：已选张数、叠放缩略图、共同标签（可一起移除）、一起加标签（支持联想与分类选择）、全部标 / 取消 R-18、诺诺 AI 问答与看图、并排对比与归档
 export default defineComponent({
   name: 'BatchPanel',
   setup() {
     const gallery = useGalleryStore()
     const suggest = useSuggestStore()
+    const look = useLookStore()
     const viewStore = useViewStore()
     const viewer = useViewerStore()
     const aiView = computed(() => viewStore.page === 'gallery' && viewStore.view === 'ai')
+    const selectedHasPendingAi = computed(() =>
+      gallery.selected.some((id) => gallery.byIdMap.get(id)?.hasPendingAi === true)
+    )
+    const showSuggestActions = computed(
+      () => aiView.value || (viewStore.page === 'gallery' && viewStore.view === 'inbox' && selectedHasPendingAi.value)
+    )
     const tagsStore = useTagsStore()
     const settings = useSettingsStore()
     const busy = ref(false)
+    const lookBusy = ref(false)
 
     const thumbs = computed(() => {
       const byId = new Map(gallery.items.map((i) => [i.imageId, i]))
@@ -100,51 +109,39 @@ export default defineComponent({
       }))
       viewStore.showAssistant()
     }
-    const onCleanupArchived = (): void => {
-      if (busy.value || gallery.selected.length === 0) {
+    const lookSelected = async (): Promise<void> => {
+      if (lookBusy.value || gallery.selected.length === 0) {
         return
       }
-      void run(async () => {
-        try {
-          const res = await cleanupArchivedSources({ kind: 'images', imageIds: [...gallery.selected] })
-          if (res.files === 0) {
-            if (res.protectedUnverified > 0) {
-              toast.show('类目录文件校验未通过，已保留源图', 'error')
-            } else {
-              toast.show('选中的图片没有可清理的已归档源图')
-            }
-            return
-          }
-          await gallery.afterEdit()
-          const batchId = res.batchId
-          const msg =
-            res.protectedUnverified > 0
-              ? `已清理 ${res.files} 份源目录副本，已保留 ${res.protectedUnverified} 份未校验副本`
-              : `已清理 ${res.files} 份源目录副本`
-          toast.show(
-            msg,
-            'ok',
-            batchId === null
-              ? undefined
-              : async () => {
-                  try {
-                    await undoDelete(batchId)
-                    await gallery.afterEdit()
-                  } catch (err) {
-                    toast.show(err instanceof Error ? err.message : String(err), 'error')
-                  }
-                }
-          )
-        } catch (err) {
-          toast.show(err instanceof Error ? err.message : String(err), 'error')
+      lookBusy.value = true
+      try {
+        const res = await relookManyImages([...gallery.selected])
+        if (res.enqueued > 0) {
+          await look.init()
+          const skips: string[] = []
+          if (res.skippedR18 > 0) skips.push(`跳过 ${res.skippedR18} 张 R-18`)
+          if (res.skippedUnrated > 0) skips.push(`${res.skippedUnrated} 张待本地分级`)
+          if (res.skippedOpen > 0) skips.push(`${res.skippedOpen} 张已在队列中`)
+          const suffix = skips.length > 0 ? `（${skips.join('，')}）` : ''
+          toast.show(`已交给诺诺看 ${res.enqueued} 张…${suffix}`)
+        } else {
+          const notes: string[] = []
+          if (res.skippedR18 > 0) notes.push(`跳过 ${res.skippedR18} 张 R-18`)
+          if (res.skippedUnrated > 0) notes.push(`${res.skippedUnrated} 张待本地分级`)
+          if (res.skippedOpen > 0) notes.push(`${res.skippedOpen} 张已在队列中`)
+          toast.show(notes.length > 0 ? `暂无法排入看图（${notes.join('，')}）` : '没有可交给诺诺看的图片')
         }
-      })
+      } catch (err) {
+        toast.show(err instanceof Error ? err.message : String(err), 'error')
+      } finally {
+        lookBusy.value = false
+      }
     }
     return {
       gallery,
       suggest,
       tagsStore,
-      aiView,
+      showSuggestActions,
       transfer,
       thumbs,
       more,
@@ -152,6 +149,7 @@ export default defineComponent({
       compareLabel,
       blurR18,
       busy,
+      lookBusy,
       colorOf,
       categoryName,
       thumbUrl,
@@ -159,7 +157,7 @@ export default defineComponent({
       onR18,
       compareSelected,
       askNono,
-      onCleanupArchived,
+      lookSelected,
       ...suggestInput
     }
   }

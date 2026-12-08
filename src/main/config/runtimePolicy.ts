@@ -135,3 +135,30 @@ export const CHAT_SAMPLING = {
     frequencyPenalty: 0
   }
 } as const
+
+// 随手存（暂存箱）摄入集中策略
+export interface InboxPolicy {
+  recentMax: number
+  maxSuffix: number
+  webFetchTimeoutMs: number
+  webMaxBytes: number
+}
+
+export const DEFAULT_INBOX_POLICY: Readonly<InboxPolicy> = {
+  recentMax: 3,
+  maxSuffix: 999,
+  webFetchTimeoutMs: 10_000,
+  webMaxBytes: 25 * 1024 * 1024
+}
+
+export const INBOX_POLICY: InboxPolicy = { ...DEFAULT_INBOX_POLICY }
+
+/** 测试辅助：局部覆写随手存策略 */
+export function setInboxPolicy(patch: Partial<InboxPolicy>): void {
+  Object.assign(INBOX_POLICY, patch)
+}
+
+/** 测试辅助：恢复默认随手存策略 */
+export function resetInboxPolicy(): void {
+  Object.assign(INBOX_POLICY, DEFAULT_INBOX_POLICY)
+}

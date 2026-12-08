@@ -1,7 +1,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { AI_CONTEXT_WINDOW, type AiImageReference, type AiMessageVO, type GalleryItemVO } from '@shared/api'
-import { copyImageToClipboard, startNativeDrag } from '@/api/files'
+import { startNativeDrag } from '@/api/files'
 import { hasInteractiveModal } from '@/components/dialogs/modal'
+import { copyImageWithFeedback } from '@/composables/copyImage'
 import type { useAssistantStore } from '@/stores/assistant'
 import type { useToastStore } from '@/stores/toast'
 import type { useViewerStore } from '@/stores/viewer'
@@ -184,9 +185,7 @@ export function useAssistantActions(opts: UseAssistantActionsOptions) {
       if (item) {
         e.preventDefault()
         if (item.isR18) return
-        copyImageToClipboard(item.fileId)
-          .then(() => toast.show('已复制图片'))
-          .catch((err: unknown) => toast.show(err instanceof Error ? err.message : String(err), 'error'))
+        void copyImageWithFeedback(item.fileId, item, { successText: '已复制图片' })
       }
     }
   }

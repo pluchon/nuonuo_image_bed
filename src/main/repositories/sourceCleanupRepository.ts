@@ -1,4 +1,4 @@
-import { and, asc, eq, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import type { ArchivedCleanupScopeDTO } from '@shared/api'
 import { getDatabase } from '../db/client'
 import { image, imageFile, libraryRoot } from '../db/schema'
@@ -34,12 +34,16 @@ export async function findArchivedSourceCandidates(scope: ArchivedCleanupScopeDT
   }
 
   const { db } = getDatabase()
+  const rootKindCond =
+    scope.kind === 'files'
+      ? inArray(libraryRoot.kind, ['SOURCE', 'INBOX'])
+      : eq(libraryRoot.kind, 'SOURCE')
   const conds: SQL[] = [
     eq(imageFile.deleteState, 0),
     eq(imageFile.status, 'NORMAL'),
     eq(image.deleteState, 0),
     eq(libraryRoot.deleteState, 0),
-    eq(libraryRoot.kind, 'SOURCE'),
+    rootKindCond,
     sql`exists (
       select 1
       from image_file cf

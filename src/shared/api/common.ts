@@ -12,7 +12,13 @@ export const WINDOW_IPC_CHANNELS = {
   windowSetTheme: 'window:setTheme',
   windowMinimize: 'window:minimize',
   windowToggleMaximize: 'window:toggleMaximize',
-  windowClose: 'window:close'
+  windowClose: 'window:close',
+  dockOpenInbox: 'dock:openInbox',
+  dockDragStart: 'dock:dragStart',
+  dockDragMove: 'dock:dragMove',
+  dockDragEnd: 'dock:dragEnd',
+  dockReady: 'dock:ready',
+  dockConfirmReveal: 'dock:confirmReveal'
 } as const
 
 // 主进程主动推给渲染进程的事件
@@ -32,7 +38,17 @@ export const IpcEvent = {
   // 本地分级的进度
   ratingProgress: 'rating:progress',
   // 一键整理的状态变了
-  organizeState: 'organize:state'
+  organizeState: 'organize:state',
+  // 随手存摄入进度变化
+  inboxState: 'inbox:state',
+  // 从桌面悬浮窗点击打开暂存箱
+  dockOpenInbox: 'dock:openInbox',
+  // 通知桌面悬浮窗同步主题与外观设置
+  dockSyncTheme: 'dock:syncTheme',
+  // 全局快捷键或悬浮窗粘贴存图成功时闪烁完成标识
+  dockFlashDone: 'dock:flashDone',
+  // 通知桌面悬浮窗提交一次双帧绘制后再抬高不透明度，消除冷/热切出首帧白闪
+  dockPrepareReveal: 'dock:prepareReveal'
 } as const
 
 // 实际生效的明暗（“跟随系统”已经解析过）

@@ -587,6 +587,11 @@
       background: var(--a08);
       color: var(--a-ink);
     }
+
+    &--inbox {
+      background: color-mix(in srgb, var(--c-b-3F8F7B) 14%, transparent);
+      color: var(--c-i-1F6B57);
+    }
   }
 
   &__path {

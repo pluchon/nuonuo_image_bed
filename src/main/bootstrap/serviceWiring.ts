@@ -12,6 +12,7 @@ import { checkLooking, configureOrganize, onLookResult, onRatingBatch } from '..
 import { configureFileOps } from '../services/fileOps/fileOpsService'
 import { configureFolderOps } from '../services/fileOps/folderOpsService'
 import { configureTransfer } from '../services/fileOps/transferService'
+import { configureInbox } from '../services/inbox/inboxService'
 import { configureRating, thresholdFromEnv } from '../services/rating/ratingService'
 import { configureScan, isScanningRoot, onScanState, requeueScan, runQueuedScans } from '../services/scan/scanService'
 import { configureWatch } from '../services/scan/watchService'
@@ -62,6 +63,7 @@ export function wireAppEventBus(deps: Pick<ServiceWiringDeps, 'ports' | 'eventBu
     runQueuedScans()
   })
   eventBus.on('fileOp:done', (result) => broadcast(IpcEvent.fileOpDone, result))
+  eventBus.on('inbox:state', (state) => broadcast(IpcEvent.inboxState, state))
   eventBus.on('library:invalidated', () => ports.search.invalidateCache())
 }
 
@@ -69,11 +71,17 @@ export function wireAppEventBus(deps: Pick<ServiceWiringDeps, 'ports' | 'eventBu
  * 装配各领域后台服务并接入 EventBus。
  */
 export function configureDomainServices(deps: ServiceWiringDeps): void {
-  const { paths, workerPath, env, eventBus, coordinator, trash, isMachineIdle, restoreHooks } = deps
+  const { paths, workerPath, env, ports, eventBus, coordinator, trash, isMachineIdle, restoreHooks } = deps
   configureScan({
     thumbsDir: paths.thumbs,
     categoryHomeOverride: paths.categoryHomeOverride,
     canRunAuto: () => coordinator.canRunAutoScan()
+  })
+  configureInbox({
+    thumbsDir: paths.thumbs,
+    inboxHomeOverride: paths.inboxHomeOverride ?? null,
+    onState: (state) => eventBus.emit('inbox:state', state),
+    prioritizeRating: (imageId) => ports.rating.prioritize(imageId)
   })
   configureRating({
     modelsRoot: paths.models,

@@ -1,6 +1,7 @@
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { clipboard, ClipboardItem, nativeImage, shell } from 'electron'
+import sharp from 'sharp'
 import type {
   DirCountVO,
   GalleryItemVO,
@@ -83,7 +84,9 @@ function toItem(row: GalleryRow, offline: Set<number>): GalleryItemVO {
     tagged: row.tagged,
     importedAt: row.createTime.toISOString(),
     takenAt: row.takenAt ? row.takenAt.toISOString() : null,
-    ...(row.dominantColors && row.dominantColors.length > 0 ? { dominantColors: row.dominantColors } : {})
+    ...(row.dominantColors && row.dominantColors.length > 0 ? { dominantColors: row.dominantColors } : {}),
+    ...(row.archived ? { archived: true } : {}),
+    ...(row.hasPendingAi ? { hasPendingAi: true } : {})
   }
 }
 
@@ -170,7 +173,7 @@ export async function itemsOfImages(
 export async function filesForAction(query: GalleryQueryDTO, imageIds: number[]): Promise<Array<GalleryRow & { offline: boolean }>> {
   const wanted = new Set(imageIds)
   let rows: GalleryRow[]
-  if (query?.view === 'source' || query?.view === 'category') {
+  if (query?.view === 'source' || query?.view === 'category' || query?.view === 'inbox') {
     const scope = await toFilter({ view: query.view, sourceId: query.sourceId, sub: query.sub, category: query.category, onlyHere: query.onlyHere, sort: 'new' })
     rows = (await findGalleryRows(scope)).filter((r) => wanted.has(r.imageId))
   } else {
@@ -216,13 +219,14 @@ export async function getImageDetail(imageId: number): Promise<ImageDetailVO> {
   }
   const offline = await offlineRoots(rows)
   const rep = pickRepresentative(rows, offline)
-  const extras = await findImageExtras(imageId)
+  const [extras, tags] = await Promise.all([findImageExtras(imageId), findTagsOfImage(imageId)])
   const detail: ImageDetailVO = {
     ...toItem(rep, offline),
     r18ByModel: rep.isR18 && extras.ratingSource === 'MODEL' && !extras.r18Pending,
     exif: (extras.exif as ExifInfo | null) ?? null,
     displayName: rep.displayName,
-    tags: await findTagsOfImage(imageId),
+    tags,
+    hasLooked: extras.hasLooked || tags.length > 0,
     locations: rows.map((r) => ({
       fileId: r.fileId,
       rootKind: r.rootKind,
@@ -279,15 +283,61 @@ export async function openFileWithDefault(fileId: number): Promise<void> {
   }
 }
 
-// 把一张图复制到剪贴板（可以直接粘贴进聊天软件、画图）；系统解不了的格式（RAW、HEIC 等）报错
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+const CLIPBOARD_WRITE_TIMEOUT_MS = 8_000
+let clipboardWriteQueue: Promise<unknown> = Promise.resolve()
+
+function isPngBuffer(buf: Buffer): boolean {
+  return buf.length >= PNG_MAGIC.length && buf.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)
+}
+
+async function encodeClipboardPng(abs: string): Promise<Buffer> {
+  let raw: Buffer
+  try {
+    raw = await readFile(abs)
+  } catch {
+    throw new BizError('DEPENDENCY_FAILED', '原图读不到，没法复制')
+  }
+  if (isPngBuffer(raw)) {
+    return raw
+  }
+  try {
+    return await sharp(raw, { failOn: 'none' }).png({ compressionLevel: 1 }).toBuffer()
+  } catch {
+    const img = nativeImage.createFromBuffer(raw)
+    if (img.isEmpty()) {
+      throw new BizError('DEPENDENCY_FAILED', '这种格式没法复制成图片')
+    }
+    return img.toPNG()
+  }
+}
+
+async function writeClipboardPng(png: Buffer): Promise<void> {
+  const blob = new Blob([png as unknown as Uint8Array<ArrayBuffer>], { type: 'image/png' })
+  const writePromise = clipboard.write([new ClipboardItem({ 'image/png': blob })])
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeoutPromise = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new BizError('DEPENDENCY_FAILED', '剪贴板正被其他程序占用，请稍后再试'))
+    }, CLIPBOARD_WRITE_TIMEOUT_MS)
+  })
+  try {
+    await Promise.race([writePromise, timeoutPromise])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+// 把一张图复制到剪贴板：PNG 直接透传，其余格式走 sharp 线程池异步转码，串行写入并防 Windows 剪贴板锁死
 export async function copyImageToClipboard(fileId: number): Promise<void> {
   const abs = await filePathOf(fileId)
-  const img = nativeImage.createFromPath(abs)
-  if (img.isEmpty()) {
-    throw new BizError('DEPENDENCY_FAILED', '这种格式没法复制成图片')
-  }
-  // Electron 45 的剪贴板是异步、按 MIME 类型写的（W3C 风格）
-  await clipboard.write([new ClipboardItem({ 'image/png': new Blob([img.toPNG()], { type: 'image/png' }) })])
+  const png = await encodeClipboardPng(abs)
+  const run = clipboardWriteQueue.then(
+    () => writeClipboardPng(png),
+    () => writeClipboardPng(png)
+  )
+  clipboardWriteQueue = run.catch(() => undefined)
+  await run
 }
 
 // 在资源管理器里打开文件所在的文件夹并选中它

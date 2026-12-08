@@ -57,17 +57,31 @@ export default defineComponent({
     onBeforeUnmount(onAiStream((ev) => store.handleStreamEvent(ev)))
 
     const previews = ref(new Map<number, AiReferencePreview>())
+    const loadingPreviewIds = ref<Set<number>>(new Set())
     const previewRevision = ref(0)
     const previewIds = computed(() => [...new Set([
       ...store.references.map((r) => r.imageId),
       ...store.messages.flatMap((m) => m.references?.map((r) => r.imageId) ?? [])
     ])].sort((a, b) => a - b).join(','))
-    watch([previewIds, previewRevision], async ([ids], _, onCleanup) => {
+    watch([previewIds, previewRevision], async ([ids], oldVal, onCleanup) => {
       let active = true
       onCleanup(() => { active = false })
-      if (!ids) { previews.value = new Map(); return }
-      const list = await fetchReferencePreviews(ids.split(',').map(Number)).catch(() => null)
-      if (active) previews.value = new Map(list ? list.map((r) => [r.imageId, r]) : [])
+      if (!ids) {
+        previews.value = new Map()
+        loadingPreviewIds.value = new Set()
+        return
+      }
+      const idList = ids.split(',').map(Number)
+      const revisionChanged = Boolean(oldVal && oldVal[1] !== previewRevision.value)
+      const pending = revisionChanged || previews.value.size === 0
+        ? idList
+        : idList.filter((id) => !previews.value.has(id))
+      loadingPreviewIds.value = new Set(pending)
+      const list = await fetchReferencePreviews(idList).catch(() => null)
+      if (active) {
+        previews.value = new Map(list ? list.map((r) => [r.imageId, r]) : [])
+        loadingPreviewIds.value = new Set()
+      }
     }, { immediate: true })
 
     const inputRef = ref<HTMLTextAreaElement | null>(null)
@@ -265,6 +279,7 @@ export default defineComponent({
       ...scroll,
       store,
       previews,
+      loadingPreviewIds,
       previewRevision,
       inputRef,
       paneRef,

@@ -6,6 +6,7 @@ import {
   type OrganizeFolderVO,
   type OrganizeStateVO,
   type ReorganizeEstimateVO,
+  type ReorganizeRelookManyResultVO,
   type ReorganizeRelookResultVO,
   type ReorganizeResetResultVO,
   type RatingProgressVO,
@@ -31,6 +32,8 @@ import {
   type GalleryQueryDTO,
   type ImageDetailVO,
   type ImageTagVO,
+  type InboxIngestResultVO,
+  type InboxIngestStateVO,
   type LibraryOverviewVO,
   type LibraryRootVO,
   type MoveImagesOptionsDTO,
@@ -240,7 +243,9 @@ const api = {
     resetToSource: (): Promise<ApiResponse<ReorganizeResetResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeResetToSource),
     relook: (): Promise<ApiResponse<ReorganizeRelookResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeRelook),
     resetOne: (imageId: number): Promise<ApiResponse<ReorganizeResetResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeResetOne, imageId),
-    relookOne: (imageId: number): Promise<ApiResponse<ReorganizeRelookResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeRelookOne, imageId)
+    relookOne: (imageId: number): Promise<ApiResponse<ReorganizeRelookResultVO>> => ipcRenderer.invoke(IpcChannel.reorganizeRelookOne, imageId),
+    relookMany: (imageIds: number[]): Promise<ApiResponse<ReorganizeRelookManyResultVO>> =>
+      ipcRenderer.invoke(IpcChannel.reorganizeRelookMany, imageIds)
   },
   rating: {
     progress: (): Promise<ApiResponse<RatingProgressVO>> => ipcRenderer.invoke(IpcChannel.ratingProgress),
@@ -300,6 +305,49 @@ const api = {
     minimize: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.windowMinimize),
     toggleMaximize: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.windowToggleMaximize),
     close: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.windowClose)
+  },
+  inbox: {
+    ingestFiles: (paths: string[]): Promise<ApiResponse<InboxIngestResultVO>> =>
+      ipcRenderer.invoke(IpcChannel.inboxIngestFiles, paths),
+    ingestClipboard: (): Promise<ApiResponse<InboxIngestResultVO>> =>
+      ipcRenderer.invoke(IpcChannel.inboxIngestClipboard),
+    ingestUrl: (url: string): Promise<ApiResponse<InboxIngestResultVO>> =>
+      ipcRenderer.invoke(IpcChannel.inboxIngestUrl, url),
+    getState: (): Promise<ApiResponse<InboxIngestStateVO>> => ipcRenderer.invoke(IpcChannel.inboxGetState),
+    openFolder: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.inboxOpenFolder),
+    onState: (listener: (state: InboxIngestStateVO) => void): (() => void) => {
+      const handler = (_event: IpcRendererEvent, state: InboxIngestStateVO): void => listener(state)
+      ipcRenderer.on(IpcEvent.inboxState, handler)
+      return () => ipcRenderer.removeListener(IpcEvent.inboxState, handler)
+    }
+  },
+  dock: {
+    openInbox: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.dockOpenInbox),
+    dragStart: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.dockDragStart),
+    dragMove: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.dockDragMove),
+    dragEnd: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.dockDragEnd),
+    ready: (): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.dockReady),
+    confirmReveal: (seq: number): Promise<ApiResponse<void>> => ipcRenderer.invoke(IpcChannel.dockConfirmReveal, seq),
+    onOpenInbox: (listener: () => void): (() => void) => {
+      const handler = (): void => listener()
+      ipcRenderer.on(IpcEvent.dockOpenInbox, handler)
+      return () => ipcRenderer.removeListener(IpcEvent.dockOpenInbox, handler)
+    },
+    onSyncTheme: (listener: () => void): (() => void) => {
+      const handler = (): void => listener()
+      ipcRenderer.on(IpcEvent.dockSyncTheme, handler)
+      return () => ipcRenderer.removeListener(IpcEvent.dockSyncTheme, handler)
+    },
+    onFlashDone: (listener: () => void): (() => void) => {
+      const handler = (): void => listener()
+      ipcRenderer.on(IpcEvent.dockFlashDone, handler)
+      return () => ipcRenderer.removeListener(IpcEvent.dockFlashDone, handler)
+    },
+    onPrepareReveal: (listener: (seq: number) => void): (() => void) => {
+      const handler = (_event: IpcRendererEvent, seq: number): void => listener(seq)
+      ipcRenderer.on(IpcEvent.dockPrepareReveal, handler)
+      return () => ipcRenderer.removeListener(IpcEvent.dockPrepareReveal, handler)
+    }
   }
 }
 

@@ -14,7 +14,7 @@ import { findActiveRootById, findActiveRootsByKind } from '../repositories/libra
 // “最近导入”的天数（和侧栏计数一致）
 export const RECENT_DAYS = 30
 
-const VIEWS = ['all', 'untagged', 'recent', 'r18', 'ai', 'source', 'category'] as const
+const VIEWS = ['all', 'untagged', 'recent', 'r18', 'ai', 'inbox', 'source', 'category'] as const
 // 搜索词最长多少字
 const MAX_QUERY = 100
 
@@ -84,6 +84,10 @@ export async function toFilter(q: GalleryQueryDTO, now: Date = new Date()): Prom
     }
     // 源目录只按图片名搜
     return { ...filter, rootId: root.id, prefix: sub, onlyHere: q.onlyHere === true }
+  }
+  if (q.view === 'inbox') {
+    const [inboxRoot] = await findActiveRootsByKind('INBOX')
+    return { ...filter, rootId: inboxRoot?.id ?? -1 }
   }
   if (q.view === 'category') {
     const name = normalizeRelDir(q.category)

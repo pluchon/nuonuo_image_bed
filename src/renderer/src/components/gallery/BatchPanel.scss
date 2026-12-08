@@ -48,6 +48,13 @@
     min-width: 0;
   }
 
+  &__flat-sep {
+    flex: none;
+    width: 1px;
+    height: 11px;
+    background: var(--look-edge);
+  }
+
   &__flat-btn {
     flex: none;
     height: 24px;

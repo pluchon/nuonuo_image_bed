@@ -1,6 +1,6 @@
 import { setImmediate as yieldToIpc } from 'node:timers/promises'
 import { and, eq, inArray, sql } from 'drizzle-orm'
-import { LOOK_KEY_HINT, type ReorganizeEstimateVO, type ReorganizeRelookResultVO } from '@shared/api'
+import { LOOK_KEY_HINT, type ReorganizeEstimateVO, type ReorganizeRelookManyResultVO, type ReorganizeRelookResultVO } from '@shared/api'
 import { ORGANIZE_COST, readCloudCredentials } from '../../config/cloudConfig'
 import { BizError } from '../../common/bizError'
 import { getLogger } from '../../common/logger'
@@ -11,7 +11,7 @@ import { findLookInfo, hasPendingSuggestion, LOOK_CONTENT_REJECTED } from '../..
 import { cloudAllowedSql, hasOpenLookSql, ratingCandidateSql } from '../../repositories/imagePredicates'
 import { isRatingBusy } from '../rating/ratingService'
 import { pushLookState, scheduleLook } from './lookService'
-import { assertIdleForReorganize, DB_CHUNK, organizedBaseWhereSql, organizedWhereSql } from './reorganizeShared'
+import { assertIdleBaseForReorganize, assertIdleForReorganize, DB_CHUNK, isResettingOrganized, organizedBaseWhereSql, organizedWhereSql } from './reorganizeShared'
 
 const log = getLogger('reorganize')
 const ESTIMATE_BATCH_SIZE = 256
@@ -85,7 +85,10 @@ export async function relookSingleImage(imageId: number): Promise<ReorganizeRelo
   if (!readCloudCredentials().dashscopeApiKey) {
     throw new BizError('DEPENDENCY_FAILED', LOOK_KEY_HINT)
   }
-  await assertIdleForReorganize()
+  assertIdleBaseForReorganize()
+  if (isResettingOrganized()) {
+    throw new BizError('CONFLICT', '正在重新整理，请先等待完成或停止当前队列')
+  }
   if (isRatingBusy()) {
     throw new BizError('CONFLICT', '本地分级还在进行，判完才能让诺诺重新看')
   }
@@ -133,6 +136,98 @@ export async function relookSingleImage(imageId: number): Promise<ReorganizeRelo
   await pushLookState()
   scheduleLook()
   return { enqueued: 1 }
+}
+
+// 多图：主动排入诺诺看一看（跳过 R-18、未分级、已在队列），结果留在该图建议里
+export async function relookManyImages(rawIds: unknown): Promise<ReorganizeRelookManyResultVO> {
+  if (!Array.isArray(rawIds) || rawIds.length === 0 || rawIds.length > 200 || rawIds.some((v) => !Number.isInteger(v) || v <= 0)) {
+    throw new BizError('BAD_REQUEST', '图片列表不正确')
+  }
+  if (!readCloudCredentials().dashscopeApiKey) {
+    throw new BizError('DEPENDENCY_FAILED', LOOK_KEY_HINT)
+  }
+  assertIdleBaseForReorganize()
+  if (isResettingOrganized()) {
+    throw new BizError('CONFLICT', '正在重新整理，请先等待完成或停止当前队列')
+  }
+  if (isRatingBusy()) {
+    throw new BizError('CONFLICT', '本地分级还在进行，判完才能让诺诺看图')
+  }
+  const ids = [...new Set(rawIds as number[])]
+  const { db } = getDatabase()
+  let skippedR18 = 0
+  let skippedUnrated = 0
+  let skippedOpen = 0
+  const eligible: number[] = []
+
+  await db.transaction(async (tx) => {
+    const res = await tx.execute<{
+      id: number
+      is_r18: boolean
+      rating_source: string | null
+      cloud_allowed: boolean
+      busy: boolean
+    }>(sql`
+      select ${col(image.id)} as id,
+             ${col(image.isR18)} as is_r18,
+             ${col(image.ratingSource)} as rating_source,
+             (${cloudAllowedSql}) as cloud_allowed,
+             ${hasOpenLookSql} as busy
+        from ${image}
+       where ${inArray(image.id, ids)}
+         and ${eq(image.deleteState, 0)}
+       order by ${col(image.id)} asc
+    `)
+
+    for (const row of res.rows) {
+      if (row.is_r18 || (row.rating_source !== null && !row.cloud_allowed)) {
+        skippedR18 += 1
+        continue
+      }
+      if (!row.cloud_allowed) {
+        skippedUnrated += 1
+        continue
+      }
+      if (row.busy) {
+        skippedOpen += 1
+        continue
+      }
+      eligible.push(Number(row.id))
+    }
+
+    for (let i = 0; i < eligible.length; i += DB_CHUNK) {
+      const chunk = eligible.slice(i, i + DB_CHUNK)
+      await tx
+        .update(aiJob)
+        .set({ status: 'CANCELLED', remoteId: null })
+        .where(
+          and(
+            eq(aiJob.kind, 'LOOK'),
+            eq(aiJob.status, 'FAILED'),
+            inArray(aiJob.imageId, chunk),
+            sql`${aiJob.error} is distinct from ${LOOK_CONTENT_REJECTED}`
+          )
+        )
+    }
+
+    for (let i = 0; i < eligible.length; i += 500) {
+      await tx.insert(aiJob).values(
+        eligible.slice(i, i + 500).map((imageId) => ({
+          kind: 'LOOK' as const,
+          imageId,
+          priority: 8,
+          payload: { reorganize: true }
+        }))
+      )
+    }
+  })
+
+  if (eligible.length > 0) {
+    log.info(`多图主动看一看：已将 ${eligible.length} 张排入诺诺看图`)
+    await pushLookState()
+    scheduleLook()
+  }
+  return { enqueued: eligible.length, skippedR18, skippedUnrated, skippedOpen }
 }
 
 // 模式 2：已整理图片携带已有信息上下文重新看图，结果进“AI 建议”

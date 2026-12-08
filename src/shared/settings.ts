@@ -6,6 +6,19 @@ export type AppearanceMode = 'light' | 'dark' | 'system'
 export type BackgroundKey = 'none' | 'halftone' | 'plotter' | 'paper' | 'custom'
 // 关闭窗口时的行为
 export type CloseAction = 'quit' | 'tray'
+
+const HOTKEY_PART_MOD = /^(?:CommandOrControl|Control|Ctrl|Alt|Shift|Super)$/
+const HOTKEY_PART_KEY = /^(?:[A-Z0-9]|F(?:[1-9]|1[0-2])|Insert|Space|Up|Down|Left|Right)$/
+
+// 校验 Electron 全局快捷键格式（1~3 个修饰键 + 1 个主键）
+export function isValidQuickSaveHotkey(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false
+  const parts = raw.trim().split('+').map((s) => s.trim()).filter(Boolean)
+  if (parts.length < 2 || parts.length > 4) return false
+  const mods = parts.slice(0, -1)
+  const key = parts[parts.length - 1]
+  return new Set(mods).size === mods.length && mods.every((m) => HOTKEY_PART_MOD.test(m)) && HOTKEY_PART_KEY.test(key)
+}
 // 排序方式
 export type SortKey = 'new' | 'old' | 'taken' | 'size' | 'name'
 // 跳过小图：不跳过 / 小于 10 KB / 小于 50 KB
@@ -53,6 +66,9 @@ export interface AppSettings {
   confirmDelete: boolean
   r18Blur: boolean
   defaultSort: SortKey
+  showDropDock: boolean
+  quickSaveHotkeyEnabled: boolean
+  quickSaveHotkey: string
   // 图库
   autoScan: boolean
   watchChanges: boolean
@@ -78,6 +94,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   confirmDelete: true,
   r18Blur: true,
   defaultSort: 'new',
+  showDropDock: true,
+  quickSaveHotkeyEnabled: false,
+  quickSaveHotkey: 'CommandOrControl+Alt+V',
   autoScan: false,
   watchChanges: true,
   scanFormats: [...SCAN_FORMATS],

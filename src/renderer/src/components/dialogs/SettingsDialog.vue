@@ -39,7 +39,7 @@
                 class="set-dlg__row"
                 :class="{ 'set-dlg__row--stack': r.type === 'bgs', 'set-dlg__row--sep': i > 0 }"
               >
-                <span class="set-dlg__label">{{ r.label }}</span>
+                <span class="set-dlg__label" :style="r.type === 'toggle' ? { width: 'auto', maxWidth: '80%' } : undefined">{{ r.label }}</span>
                 <div class="set-dlg__ctl">
                   <button
                     v-if="r.type === 'toggle'"
@@ -171,6 +171,23 @@
                       <svg :class="{ 'set-dlg__spin': update === 'checking' }" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path :d="updateUi.icon" /></svg>
                     </button>
                     <span class="set-dlg__version">v{{ info?.version ?? '' }}</span>
+                  </template>
+
+                  <template v-else-if="r.type === 'hotkey'">
+                    <button
+                      class="set-dlg__hotkey"
+                      :class="{ 'set-dlg__hotkey--recording': capturingHotkey }"
+                      type="button"
+                      :aria-label="r.label"
+                      @click="startHotkeyCapture"
+                    >
+                      <template v-if="capturingHotkey">
+                        <span class="set-dlg__hotkey-tip">按下组合键…</span>
+                      </template>
+                      <template v-else>
+                        <kbd v-for="k in formatHotkey(r.value)" :key="k" class="set-dlg__kbd">{{ k }}</kbd>
+                      </template>
+                    </button>
                   </template>
 
                   <template v-else-if="r.type === 'kbd'">

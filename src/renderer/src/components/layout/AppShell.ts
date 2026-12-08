@@ -1,5 +1,6 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onFileOpDone, pathOfDropped } from '@/api/files'
+import { onDockOpenInbox } from '@/api/inbox'
 import { onRatingR18 } from '@/api/rating'
 import { onSuggested } from '@/api/look'
 import CommandPalette from '@/components/dialogs/CommandPalette.vue'
@@ -15,12 +16,15 @@ import AssistantView from '@/views/assistant/AssistantView.vue'
 import { useFoldersStore } from '@/stores/folders'
 import { useGalleryStore } from '@/stores/gallery'
 import { hasInteractiveModal } from '@/components/dialogs/modal'
+import { useInboxStore } from '@/stores/inbox'
 import { useLibraryStore } from '@/stores/library'
 import { useScanStore } from '@/stores/scan'
+import { useSuggestStore } from '@/stores/suggest'
 import { useTagsStore } from '@/stores/tags'
 import { useToastStore } from '@/stores/toast'
 import { useViewStore } from '@/stores/view'
 import { formatBytes } from '@/utils/format'
+import { extractDroppedImageUrl, hasWebImageDrag } from '@/utils/webImageDrop'
 import FolderMenu from './FolderMenu.vue'
 import SideNav from './SideNav.vue'
 import StatusFooter from './StatusFooter.vue'
@@ -42,6 +46,7 @@ export default defineComponent({
     const viewStore = useViewStore()
     const gallery = useGalleryStore()
     const folders = useFoldersStore()
+    const inbox = useInboxStore()
     const paletteOpen = ref(false)
 
     // 删除真正执行后有删不掉的（被占用、没权限）：提示原因，刷新列表让它们回来
@@ -58,14 +63,20 @@ export default defineComponent({
       void gallery.afterEdit()
     })
     onBeforeUnmount(offRating)
-    // 有新的 AI 建议：侧栏计数跟着变；正在看“AI 建议”时网格也刷新
+    // 有新的 AI 建议：侧栏计数跟着变；原位或「AI 建议」视图里同步刷新建议与列表
     const offSuggested = onSuggested(() => {
+      useSuggestStore().bumpRevision()
       void library.load()
-      if (viewStore.page === 'gallery' && viewStore.view === 'ai') {
+      if (viewStore.page === 'gallery' && (viewStore.view === 'ai' || viewStore.view === 'inbox')) {
         void gallery.afterEdit()
       }
     })
     onBeforeUnmount(offSuggested)
+    // 从桌面悬浮窗点击打开暂存箱
+    const offDockOpenInbox = onDockOpenInbox(() => {
+      viewStore.show('inbox')
+    })
+    onBeforeUnmount(offDockOpenInbox)
 
     // 删除类目录 / 从图库移除源目录 / 清理已归档源图的确认弹窗文案
     const dangerTitle = computed(() => {
@@ -111,33 +122,49 @@ export default defineComponent({
       return d ? `${d.move ? '移动' : '复制'} ${d.ids.length} 张到「${d.label}」？` : ''
     })
 
-    // 把文件夹拖进窗口：当作导入源目录（拖的是网格里的图时不管）
-    const isFolderDrag = (e: DragEvent): boolean =>
+    // 把文件夹拖进窗口时作为源目录导入；从浏览器拖入网页图片/data URL 时直接落盘入暂存箱
+    const isFileDrag = (e: DragEvent): boolean =>
       gallery.dragging.length === 0 && !!e.dataTransfer && [...e.dataTransfer.items].some((i) => i.kind === 'file')
+    const isWebDrag = (e: DragEvent): boolean =>
+      gallery.dragging.length === 0 && hasWebImageDrag(e.dataTransfer)
     const onWindowDragOver = (e: DragEvent): void => {
-      if (isFolderDrag(e)) {
+      if (isFileDrag(e) || isWebDrag(e)) {
         e.preventDefault()
         if (e.dataTransfer) {
           e.dataTransfer.dropEffect = 'copy'
         }
       }
     }
+    const onWindowDragLeave = (): void => undefined
     const onWindowDrop = async (e: DragEvent): Promise<void> => {
-      if (!isFolderDrag(e) || !e.dataTransfer) {
+      if (!e.dataTransfer) {
         return
       }
-      e.preventDefault()
-      const item = [...e.dataTransfer.items].find((i) => i.kind === 'file' && i.webkitGetAsEntry()?.isDirectory)
-      const file = item?.getAsFile()
-      if (!file) {
-        toast.show('拖进来的不是文件夹', 'error')
+      if (isFileDrag(e)) {
+        e.preventDefault()
+        const items = [...e.dataTransfer.items]
+        const dirItem = items.find((i) => i.kind === 'file' && i.webkitGetAsEntry()?.isDirectory)
+        if (!dirItem) {
+          return
+        }
+        const file = dirItem.getAsFile()
+        if (!file) {
+          toast.show('拖进来的不是文件夹', 'error')
+          return
+        }
+        try {
+          const created = await library.importSource(pathOfDropped(file))
+          viewStore.showDir({ kind: 'source', id: created.id })
+        } catch (err) {
+          toast.show(errText(err), 'error')
+        }
         return
       }
-      try {
-        const created = await library.importSource(pathOfDropped(file))
-        viewStore.showDir({ kind: 'source', id: created.id })
-      } catch (err) {
-        toast.show(errText(err), 'error')
+      if (isWebDrag(e)) {
+        const url = extractDroppedImageUrl(e.dataTransfer)
+        if (!url) return
+        e.preventDefault()
+        await inbox.ingestUrl(url)
       }
     }
 
@@ -188,7 +215,8 @@ export default defineComponent({
       void library.load()
       tags.load().catch((err: unknown) => toast.show(`标签读不出来：${errText(err)}`, 'error'))
       scan.init().catch((err: unknown) => toast.show(`读不到扫描状态：${errText(err)}`, 'error'))
+      void inbox.init()
     })
-    return { viewStore, folders, gallery, paletteOpen, dangerTitle, dangerOkLabel, dangerNoLabel, dangerIcon, dropTitle, onWindowDragOver, onWindowDrop }
+    return { viewStore, folders, gallery, paletteOpen, dangerTitle, dangerOkLabel, dangerNoLabel, dangerIcon, dropTitle, onWindowDragOver, onWindowDragLeave, onWindowDrop }
   }
 })

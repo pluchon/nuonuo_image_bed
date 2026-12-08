@@ -99,8 +99,8 @@
       </div>
     </div>
 
-    <!-- “AI 建议”视图：选中的图的建议一起处理（键盘 A / X 也行） -->
-    <div v-if="aiView" class="batch-panel__acts">
+    <!-- “AI 建议”视图或暂存箱存在待审建议时：选中的图的建议一起处理（键盘 A / X 也行） -->
+    <div v-if="showSuggestActions" class="batch-panel__acts">
       <button class="batch-panel__act" type="button" :disabled="suggest.busy" @click="suggest.decide(gallery.selected, false)">建议全部不要</button>
       <button class="batch-panel__act batch-panel__act--main" type="button" :disabled="suggest.busy" @click="suggest.decide(gallery.selected, true)">建议全部采用</button>
     </div>
@@ -114,16 +114,12 @@
       <span class="batch-panel__label">诺诺AI</span>
       <div class="batch-panel__flat-acts">
         <button class="batch-panel__flat-btn batch-panel__flat-btn--main" type="button" @click="askNono">问一问</button>
+        <span class="batch-panel__flat-sep" aria-hidden="true" />
+        <button class="batch-panel__flat-btn" type="button" :disabled="lookBusy" @click="lookSelected">看一看</button>
       </div>
     </div>
 
     <div class="batch-panel__foot">
-      <div class="batch-panel__row-head batch-panel__flat-row">
-        <span class="batch-panel__label">文件操作</span>
-        <div class="batch-panel__flat-acts">
-          <button class="batch-panel__flat-btn" type="button" :disabled="busy" @click="onCleanupArchived">清理已归档源图</button>
-        </div>
-      </div>
       <div class="batch-panel__acts">
         <button v-if="canCompare" class="batch-panel__act" type="button" @click="compareSelected">{{ compareLabel }}</button>
         <button class="batch-panel__act batch-panel__act--main" type="button" @click="transfer.open('archive')">归入类目录…</button>

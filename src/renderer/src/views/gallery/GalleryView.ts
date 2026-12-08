@@ -8,6 +8,7 @@ import ImageGrid from '@/components/gallery/ImageGrid.vue'
 import StatusBanner from '@/components/gallery/StatusBanner.vue'
 import RightPanel from '@/components/layout/RightPanel.vue'
 import { useGalleryStore } from '@/stores/gallery'
+import { useInboxStore } from '@/stores/inbox'
 import { useLibraryStore } from '@/stores/library'
 import { usePickerStore } from '@/stores/picker'
 import { useTransferStore } from '@/stores/transfer'
@@ -23,6 +24,7 @@ export default defineComponent({
     const picker = usePickerStore()
     const viewStore = useViewStore()
     const gallery = useGalleryStore()
+    const inbox = useInboxStore()
     const transfer = useTransferStore()
     const viewer = useViewerStore()
 
@@ -80,6 +82,10 @@ export default defineComponent({
         return
       }
       const key = e.key.toLowerCase()
+      if (e.repeat && (key === 'c' || key === 'x' || key === 'v')) {
+        e.preventDefault()
+        return
+      }
       if (key === 'c') {
         if (window.getSelection()?.toString()) return
         e.preventDefault()
@@ -88,9 +94,14 @@ export default defineComponent({
         if (window.getSelection()?.toString()) return
         e.preventDefault()
         transfer.cutSelection()
-      } else if (key === 'v' && transfer.clipboard) {
-        e.preventDefault()
-        void transfer.pasteIntoCurrentDir()
+      } else if (key === 'v') {
+        if (transfer.clipboard) {
+          e.preventDefault()
+          void transfer.pasteIntoCurrentDir()
+        } else if (viewStore.view === 'inbox') {
+          e.preventDefault()
+          void inbox.ingestClipboard()
+        }
       }
     }
 

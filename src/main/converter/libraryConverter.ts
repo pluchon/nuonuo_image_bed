@@ -18,6 +18,6 @@ export function toSourceRootVO(entity: LibraryRootEntity, count: number, hasChil
 }
 
 // 统计结果转侧栏计数：“还没打标签”= 全部 - 打过标签的
-export function toSidebarCountsVO(counts: OverviewCounts): SidebarCountsVO {
-  return { ...counts, untagged: counts.total - counts.tagged }
+export function toSidebarCountsVO(counts: OverviewCounts, inbox = counts.inbox): SidebarCountsVO {
+  return { ...counts, inbox, untagged: counts.total - counts.tagged }
 }

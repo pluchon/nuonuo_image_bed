@@ -15,6 +15,7 @@ import {
   updateRootPath
 } from '../repositories/libraryRootRepository'
 import { categoryHomeOf } from './categoryHome'
+import { inboxHomeOf } from './inboxHome'
 import { RECENT_DAYS } from './galleryService'
 import { startScan } from './scan/scanService'
 
@@ -97,8 +98,10 @@ export async function getOverview(categoryHomeOverride: string | null): Promise<
     })
   )
   const lastScan = roots.reduce((latest, root) => Math.max(latest, root.lastScanAt?.getTime() ?? 0), 0)
+  const inboxRoot = roots.find((r) => r.kind === 'INBOX')
+  const inboxCount = inboxRoot ? (byRoot.get(inboxRoot.id) ?? 0) : 0
   const overview: LibraryOverviewVO = {
-    counts: toSidebarCountsVO(counts),
+    counts: toSidebarCountsVO(counts, inboxCount),
     sources: sourceVOs,
     categories: await listCategoryDirs(home),
     lastScanAt: lastScan ? new Date(lastScan).toISOString() : null
@@ -109,8 +112,13 @@ export async function getOverview(categoryHomeOverride: string | null): Promise<
   return overview
 }
 
-// 检查一个文件夹能不能作为源目录：必须存在；不能和类目录所在的图库文件夹重叠，也不能和其它源目录重复或互相嵌套
-async function checkSourcePath(rawPath: string, categoryHomeOverride: string | null, selfId: number | null): Promise<string> {
+// 检查一个文件夹能不能作为源目录：必须存在；不能和类目录或随手存所在的图库文件夹重叠，也不能和其它源目录重复或互相嵌套
+async function checkSourcePath(
+  rawPath: string,
+  categoryHomeOverride: string | null,
+  selfId: number | null,
+  inboxHomeOverride: string | null = null
+): Promise<string> {
   if (typeof rawPath !== 'string' || rawPath.trim() === '') {
     throw new BizError('BAD_REQUEST', '没有选择文件夹')
   }
@@ -118,9 +126,12 @@ async function checkSourcePath(rawPath: string, categoryHomeOverride: string | n
   if (!(await isReachableDir(path))) {
     throw new BizError('BAD_REQUEST', `目录不存在：${path}`)
   }
-  const home = await categoryHomeOf(categoryHomeOverride)
+  const [home, inbox] = await Promise.all([categoryHomeOf(categoryHomeOverride), inboxHomeOf(inboxHomeOverride)])
   if (isWithin(home, path) || isWithin(path, home)) {
     throw new BizError('CONFLICT', `和类目录所在的文件夹重叠：${home}`)
+  }
+  if (isWithin(inbox, path) || isWithin(path, inbox)) {
+    throw new BizError('CONFLICT', `和随手存所在的文件夹重叠：${inbox}`)
   }
   const existing = (await findActiveRootsByKind('SOURCE')).filter((r) => r.id !== selfId)
   const overlap = existing.find((r) => isWithin(r.path, path) || isWithin(path, r.path))
@@ -131,8 +142,12 @@ async function checkSourcePath(rawPath: string, categoryHomeOverride: string | n
 }
 
 // 导入一个源目录并开始扫描它
-export async function addRoot(rawPath: string, categoryHomeOverride: string | null): Promise<LibraryRootVO> {
-  const path = await checkSourcePath(rawPath, categoryHomeOverride, null)
+export async function addRoot(
+  rawPath: string,
+  categoryHomeOverride: string | null,
+  inboxHomeOverride: string | null = null
+): Promise<LibraryRootVO> {
+  const path = await checkSourcePath(rawPath, categoryHomeOverride, null, inboxHomeOverride)
   const created = await insertRoot({ kind: 'SOURCE', name: basename(path) || path, path })
   bumpLibraryVersion()
   startScan(created.id)
@@ -140,12 +155,17 @@ export async function addRoot(rawPath: string, categoryHomeOverride: string | nu
 }
 
 // 源目录找不到时重新选择位置：名字不变，按新位置重新扫描，标签都还在（按内容哈希认回）
-export async function relocateRoot(id: number, rawPath: string, categoryHomeOverride: string | null): Promise<LibraryRootVO> {
+export async function relocateRoot(
+  id: number,
+  rawPath: string,
+  categoryHomeOverride: string | null,
+  inboxHomeOverride: string | null = null
+): Promise<LibraryRootVO> {
   const root = await findActiveRootById(id)
   if (!root || root.kind !== 'SOURCE') {
     throw new BizError('NOT_FOUND', '这个源目录已经不在图库里了')
   }
-  const path = await checkSourcePath(rawPath, categoryHomeOverride, id)
+  const path = await checkSourcePath(rawPath, categoryHomeOverride, id, inboxHomeOverride)
   const updated = await updateRootPath(id, path)
   bumpLibraryVersion()
   startScan(id)

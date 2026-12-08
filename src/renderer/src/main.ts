@@ -14,6 +14,13 @@ import '@fontsource/nunito/700.css'
 import '@fontsource/nunito/800.css'
 import '@fontsource-variable/noto-sans-sc'
 import App from './App.vue'
+import DropDockApp from './views/dock/DropDockApp.vue'
 import './styles/global.scss'
 
-createApp(App).use(createPinia()).use(ElTree).mount('#app')
+const isDockMode = new URLSearchParams(window.location.search).get('mode') === 'dock'
+
+if (isDockMode) {
+  createApp(DropDockApp).mount('#app')
+} else {
+  createApp(App).use(createPinia()).use(ElTree).mount('#app')
+}

@@ -29,6 +29,7 @@ import { predictNext } from '../services/ai/nextPrediction'
 import { approveOrganize, cancelOrganize, estimateOrganize, getOrganizeState, recomputePendingDirSuggestions, startOrganize, triggerEarlyPlan } from '../services/ai/organizeService'
 import {
   estimateReorganize,
+  relookManyImages,
   relookSingleImage,
   resetOrganizedToSource,
   resetSingleImageToSource,
@@ -314,6 +315,10 @@ export function registerAiIpc(paths: DataPaths): void {
   handle(IpcChannel.reorganizeRelookOne, async (_event, imageId: number) => {
     requireDatabase()
     return relookSingleImage(imageId)
+  })
+  handle(IpcChannel.reorganizeRelookMany, async (_event, imageIds: unknown) => {
+    requireDatabase()
+    return relookManyImages(imageIds)
   })
   handle(IpcChannel.assistPrompt, async (_event, imageId: number) => {
     requireDatabase()

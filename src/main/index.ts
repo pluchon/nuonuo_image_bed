@@ -11,6 +11,8 @@ import { handleLtmProtocol, registerLtmSchemePrivileges } from './protocol/ltmPr
 import type { DatabaseLocation } from './services/databaseService'
 import { originalPathOf } from './services/galleryService'
 import { getSettings } from './services/settingsService'
+import { attachDropDock, destroyDropDock } from './window/dropDockWindow'
+import { unregisterQuickSaveShortcut } from './window/quickSaveShortcut'
 import { attachCloseBehavior, markQuitting, showWindow } from './window/trayControl'
 import { windowBackground } from './window/windowControl'
 import {
@@ -74,6 +76,8 @@ registerLtmSchemePrivileges()
 
 process.on('uncaughtException', (err) => log.error('未捕获的异常', err))
 process.on('unhandledRejection', (reason) => log.error('未处理的 Promise 拒绝', reason))
+
+let mainWindow: BrowserWindow | null = null
 
 async function initialTheme(dbReady: boolean): Promise<ThemeMode> {
   if (!dbReady) return 'light'
@@ -146,6 +150,10 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
       clearTimeout(reloadTimer)
       reloadTimer = null
     }
+    if (mainWindow === win) {
+      mainWindow = null
+    }
+    destroyDropDock()
   })
   win.webContents.on('render-process-gone', (_event, details) => {
     log.error(`渲染进程退出：${details.reason}（${details.exitCode}）`)
@@ -182,7 +190,8 @@ async function bootstrap(): Promise<void> {
   handleLtmProtocol(paths.thumbs, paths.backgrounds, originalPathOf)
   registerIpcHandlers(paths, dbLocation, () => container.onDatabaseReady())
   if (state === 'READY') await container.restoreLibrary()
-  createMainWindow(await initialTheme(state === 'READY'))
+  mainWindow = createMainWindow(await initialTheme(state === 'READY'))
+  attachDropDock(mainWindow, join(paths.root, 'dock-position.json'))
   powerMonitor.on('suspend', () => container.handleSuspend())
   powerMonitor.on('resume', () => container.handleResume())
   powerMonitor.on('shutdown', () => {
@@ -195,8 +204,9 @@ async function bootstrap(): Promise<void> {
 
 if (app.requestSingleInstanceLock()) {
   app.on('second-instance', () => {
-    const win = BrowserWindow.getAllWindows()[0]
-    if (win) showWindow(win)
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      showWindow(mainWindow)
+    }
   })
   app.whenReady().then(bootstrap).catch((err: unknown) => log.error('应用启动失败', err))
 } else {
@@ -204,7 +214,11 @@ if (app.requestSingleInstanceLock()) {
 }
 
 app.on('window-all-closed', () => app.quit())
-app.on('before-quit', () => markQuitting())
+app.on('before-quit', () => {
+  markQuitting()
+  unregisterQuickSaveShortcut()
+  destroyDropDock()
+})
 
 app.on('will-quit', (event) => {
   if (container.coordinator.snapshot().closing) {

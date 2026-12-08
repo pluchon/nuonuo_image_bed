@@ -46,7 +46,12 @@ export const GALLERY_IPC_CHANNELS = {
   folderCategoryPaths: 'folder:categoryPaths',
   sourceRemove: 'source:remove',
   fileCopyImage: 'file:copyImage',
-  fileStartDrag: 'file:startDrag'
+  fileStartDrag: 'file:startDrag',
+  inboxIngestFiles: 'inbox:ingestFiles',
+  inboxIngestClipboard: 'inbox:ingestClipboard',
+  inboxIngestUrl: 'inbox:ingestUrl',
+  inboxGetState: 'inbox:getState',
+  inboxOpenFolder: 'inbox:openFolder'
 } as const
 
 // 主色调 10 色桶
@@ -76,6 +81,8 @@ export interface SidebarCountsVO {
   tags: number
   // 有待确认 AI 建议的图
   aiSuggest: number
+  // 随手存暂存箱里的图
+  inbox: number
 }
 
 // 侧栏里的一个源目录
@@ -173,8 +180,8 @@ export interface LibraryRootVO {
   createTime: string
 }
 
-// 图库视图：全部图片（打过标签的）/ 还没打标签 / 最近导入 / R-18 图 / AI 建议 / 某个源目录 / 某个类目录
-export type GalleryViewKey = 'all' | 'untagged' | 'recent' | 'r18' | 'ai' | 'source' | 'category'
+// 图库视图：全部图片（打过标签的）/ 还没打标签 / 最近导入 / R-18 图 / AI 建议 / 暂存箱 / 某个源目录 / 某个类目录
+export type GalleryViewKey = 'all' | 'untagged' | 'recent' | 'r18' | 'ai' | 'inbox' | 'source' | 'category'
 
 // 网格查询条件
 export interface GalleryQueryDTO {
@@ -295,6 +302,10 @@ export interface GalleryItemVO {
   dominantColors?: ColorBucket[]
   // 只在“AI 建议”视图里：建议放进的类目录（没有这类建议时为空）
   aiDir?: { name: string; isNew: boolean; missing?: boolean } | null
+  // 在暂存箱视图里表示是否已有类目录副本（已归档）
+  archived?: boolean
+  // 是否有待确认的 AI 建议（暂存箱多选面板用于显隐批量建议按钮）
+  hasPendingAi?: boolean
 }
 
 // 网格数据：已经按条件过滤、按排序排好
@@ -302,7 +313,7 @@ export interface GalleryListVO {
   items: GalleryItemVO[]
 }
 
-export type LocationRootKind = 'SOURCE' | 'CATEGORY'
+export type LocationRootKind = 'SOURCE' | 'CATEGORY' | 'INBOX'
 
 // 一张图在磁盘上的一个位置
 export interface ImageLocationVO {
@@ -324,6 +335,37 @@ export interface ImageDetailVO extends GalleryItemVO {
   displayName: string | null
   tags: ImageTagVO[]
   locations: ImageLocationVO[]
+  // 诺诺是否已经看过（非 ORGANIZE 的 AI 分析记录或已有标签）
+  hasLooked: boolean
+}
+
+export type InboxIngestStatus = 'queued' | 'processing' | 'done' | 'duplicate' | 'error'
+
+export interface InboxIngestItemVO {
+  id: string
+  nameNoExt: string
+  format: string
+  hash: string | null
+  thumbReady: boolean
+  status: InboxIngestStatus
+  error?: string
+}
+
+export interface InboxIngestStateVO {
+  active: boolean
+  total: number
+  done: number
+  skipped: number
+  recent: InboxIngestItemVO[]
+}
+
+export interface InboxIngestResultVO {
+  added: number
+  duplicates: number
+  skipped: number
+  failed: number
+  imageIds: number[]
+  error?: string
 }
 
 // 重复 / 近似图片清理项

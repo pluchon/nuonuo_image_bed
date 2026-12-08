@@ -1,6 +1,6 @@
 import { computed, defineComponent, ref, watch } from 'vue'
-import { NAME_MAX, type ImageDetailVO, type ImageLocationVO } from '@shared/api'
-import { cleanupArchivedSources, copyImageToClipboard, undoDelete } from '@/api/files'
+import { NAME_MAX, type ImageDetailVO, type ImageLocationVO, type LocationRootKind } from '@shared/api'
+import { cleanupArchivedSources, undoDelete } from '@/api/files'
 import { openFileWithDefault, showFileInFolder, thumbUrl } from '@/api/gallery'
 import { relookSingleImage } from '@/api/organize'
 import { useGalleryStore } from '@/stores/gallery'
@@ -10,6 +10,7 @@ import { useToastStore } from '@/stores/toast'
 import { useTransferStore } from '@/stores/transfer'
 import { useViewerStore } from '@/stores/viewer'
 import { useViewStore } from '@/stores/view'
+import { copyImageWithFeedback } from '@/composables/copyImage'
 import { formatBytes } from '@/utils/format'
 import { rectOfElement } from '@/utils/viewerMotion'
 import { buildExif, buildNotice, formatTaken, type ExifVM, type NoticeVM } from './detailFormat'
@@ -19,6 +20,18 @@ import AiSuggestCard from './AiSuggestCard.vue'
 import AssistBox from './AssistBox.vue'
 
 export { formatBytes, type ExifVM, type NoticeVM }
+
+const LOC_KIND_LABEL: Record<LocationRootKind, string> = {
+  CATEGORY: '类目录',
+  SOURCE: '源目录',
+  INBOX: '暂存箱'
+}
+
+const COPY_KIND_LABEL: Record<LocationRootKind, string> = {
+  CATEGORY: '类目录',
+  SOURCE: '源副本',
+  INBOX: '暂存箱副本'
+}
 
 // 详情面板：单选时显示一张图的预览和信息，多选时显示已选张数（照原型右侧面板；名字、标签、R-18、复制移动在编辑阶段接入）
 export default defineComponent({
@@ -55,11 +68,19 @@ export default defineComponent({
     const sourceLocations = computed<ImageLocationVO[]>(() =>
       detail.value?.locations.filter((l) => l.rootKind === 'SOURCE') ?? []
     )
+    const inboxLocations = computed<ImageLocationVO[]>(() =>
+      detail.value?.locations.filter((l) => l.rootKind === 'INBOX') ?? []
+    )
     const isArchived = computed(() => categoryLocations.value.length > 0)
     const hasHealthyCategory = computed(() => categoryLocations.value.some((l) => !l.missing && !l.offline))
     const primaryLocations = computed<ImageLocationVO[]>(() =>
-      isArchived.value ? categoryLocations.value : sourceLocations.value
+      isArchived.value ? categoryLocations.value : [...sourceLocations.value, ...inboxLocations.value]
     )
+    const copyLocations = computed<ImageLocationVO[]>(() =>
+      isArchived.value ? [...sourceLocations.value, ...inboxLocations.value] : []
+    )
+    const locKindLabel = (kind: LocationRootKind): string => LOC_KIND_LABEL[kind]
+    const copyKindLabel = (kind: LocationRootKind): string => COPY_KIND_LABEL[kind]
     const fileName = computed(() => location.value?.path.split(/[/\\]/).pop() ?? '')
     // 原图打不开（目录找不到、文件不见了）时不能复制、移动
     const canTransfer = computed(() => !!location.value && !location.value.offline && !location.value.missing)
@@ -130,8 +151,10 @@ export default defineComponent({
       viewer.show(undefined, rectOfElement(preview))
     }
 
-    // 在“AI 建议”视图里才显示建议卡
-    const aiView = computed(() => viewStore.page === 'gallery' && viewStore.view === 'ai')
+    // 在“AI 建议”或“暂存箱”视图里原位显示建议卡
+    const showSuggestCard = computed(
+      () => viewStore.page === 'gallery' && (viewStore.view === 'ai' || viewStore.view === 'inbox')
+    )
 
     const singleBusy = ref(false)
     const cleanupBusy = ref(false)
@@ -141,22 +164,20 @@ export default defineComponent({
       if (!loc || !canTransfer.value) {
         return
       }
-      try {
-        await copyImageToClipboard(loc.fileId)
-        toast.show('已复制到剪贴板')
-      } catch (err) {
-        fail(err)
-      }
+      await copyImageWithFeedback(loc.fileId, detail.value ?? previewItem.value, {
+        successText: '已复制到剪贴板'
+      })
     }
 
     const onPrimaryArchive = (): void => {
       void transfer.open(isArchived.value ? 'relocate' : 'archive')
     }
 
-    const cleanSourceCopy = async (fileId: number): Promise<void> => {
+    const cleanSourceCopy = async (fileId: number, rootKind: LocationRootKind = 'SOURCE'): Promise<void> => {
       if (cleanupBusy.value || !hasHealthyCategory.value) {
         return
       }
+      const copyName = rootKind === 'INBOX' ? '暂存箱副本' : '源目录副本'
       cleanupBusy.value = true
       try {
         const res = await cleanupArchivedSources({ kind: 'files', fileIds: [fileId] })
@@ -165,8 +186,8 @@ export default defineComponent({
           const batchId = res.batchId
           const msg =
             res.protectedUnverified > 0
-              ? `已清理 ${res.files} 份源目录副本，已保留 ${res.protectedUnverified} 份未校验副本`
-              : `已清理 ${res.files} 份源目录副本`
+              ? `已清理 ${res.files} 份${copyName}，已保留 ${res.protectedUnverified} 份未校验副本`
+              : `已清理 ${res.files} 份${copyName}`
           toast.show(
             msg,
             'ok',
@@ -182,9 +203,9 @@ export default defineComponent({
                 }
           )
         } else if (res.protectedUnverified > 0) {
-          toast.show('类目录文件校验未通过，已保留源图', 'error')
+          toast.show(rootKind === 'INBOX' ? '类目录文件校验未通过，已保留暂存箱副本' : '类目录文件校验未通过，已保留源图', 'error')
         } else {
-          toast.show('没有可清理的源目录副本')
+          toast.show(`没有可清理的${copyName}`)
         }
       } catch (err) {
         fail(err)
@@ -194,13 +215,14 @@ export default defineComponent({
     }
 
     const askNono = (): void => {
-      const d = detail.value
+      const d = detail.value ?? previewItem.value
       if (!d) {
         return
       }
+      const name = (detail.value?.displayName ?? (fileName.value || gallery.primaryItem?.name)) || ''
       assistant.addReferences([{
         imageId: d.imageId,
-        name: d.displayName ?? fileName.value,
+        name,
         groupId: 'gallery:' + crypto.randomUUID(),
         position: 1
       }])
@@ -212,10 +234,11 @@ export default defineComponent({
       if (!d || singleBusy.value || d.isR18) {
         return
       }
+      const hadLooked = d.hasLooked
       singleBusy.value = true
       try {
         await relookSingleImage(d.imageId)
-        toast.show('已交给诺诺重新看，结果将进入“AI 建议”')
+        toast.show(hadLooked ? '已交给诺诺重新看…' : '已交给诺诺看图…')
         await look.init()
       } catch (err) {
         fail(err)
@@ -225,7 +248,7 @@ export default defineComponent({
     }
 
     return {
-      aiView,
+      showSuggestCard,
       gallery,
       look,
       viewer,
@@ -237,7 +260,11 @@ export default defineComponent({
       location,
       categoryLocations,
       sourceLocations,
+      inboxLocations,
       primaryLocations,
+      copyLocations,
+      locKindLabel,
+      copyKindLabel,
       isArchived,
       hasHealthyCategory,
       fileName,

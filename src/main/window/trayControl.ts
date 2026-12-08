@@ -16,6 +16,11 @@ export function markQuitting(): void {
   quitting = true
 }
 
+// 是否正在退出应用（供浮窗等辅助窗口判断是否跳过恢复显示）
+export function isQuitting(): boolean {
+  return quitting
+}
+
 // 从托盘或桌面快捷方式重新打开主窗口。
 export function showWindow(win: BrowserWindow): void {
   if (win.isDestroyed()) {

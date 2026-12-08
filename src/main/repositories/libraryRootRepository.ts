@@ -70,3 +70,13 @@ export async function registerCategoryRoot(path: string): Promise<LibraryRootEnt
   if (existing?.path === path) return existing
   throw new Error('类目录位置与已登记的目录冲突')
 }
+
+// 首次写入暂存箱或全量扫描时登记唯一的随手存根目录。
+export async function registerInboxRoot(path: string): Promise<LibraryRootEntity> {
+  const { db } = getDatabase()
+  const [created] = await db.insert(libraryRoot).values({ kind: 'INBOX', name: 'inbox', path }).onConflictDoNothing().returning()
+  if (created) return created
+  const [existing] = await findActiveRootsByKind('INBOX')
+  if (existing && existing.path.toLowerCase() === path.toLowerCase()) return existing
+  throw new Error('随手存位置与已登记的目录冲突')
+}

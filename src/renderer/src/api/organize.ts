@@ -3,6 +3,7 @@ import type {
   OrganizeFolderVO,
   OrganizeStateVO,
   ReorganizeEstimateVO,
+  ReorganizeRelookManyResultVO,
   ReorganizeRelookResultVO,
   ReorganizeResetResultVO
 } from '@shared/api'
@@ -71,4 +72,9 @@ export function resetSingleToSource(imageId: number): Promise<ReorganizeResetRes
 // 单图：诺诺重新看
 export function relookSingleImage(imageId: number): Promise<ReorganizeRelookResultVO> {
   return unwrap(window.api.reorganize.relookOne(imageId))
+}
+
+// 多图：主动交给诺诺看一看
+export function relookManyImages(imageIds: number[]): Promise<ReorganizeRelookManyResultVO> {
+  return unwrap(window.api.reorganize.relookMany(imageIds))
 }

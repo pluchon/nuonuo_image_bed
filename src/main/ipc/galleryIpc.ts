@@ -29,6 +29,7 @@ import {
   showFileInFolder
 } from '../services/galleryService'
 import { addTag, getCommonTags, getTagCatalog, removeTag, renameImage, setR18 } from '../services/imageEditService'
+import { getInboxState, ingestClipboard, ingestFiles, ingestUrl, openInboxFolder } from '../services/inbox/inboxService'
 import { addRoot, getOverview, relocateRoot } from '../services/libraryService'
 import { prioritizeRating } from '../services/rating/ratingService'
 import { getScanState, startScan, stopScan } from '../services/scan/scanService'
@@ -53,20 +54,20 @@ export function registerGalleryIpc(paths: DataPaths): void {
   })
   handle(IpcChannel.libraryAddRoot, async (_event, path: string) => {
     requireDatabase()
-    return addRoot(path, paths.categoryHomeOverride)
+    return addRoot(path, paths.categoryHomeOverride, paths.inboxHomeOverride ?? null)
   })
   handle(IpcChannel.libraryRelocateRoot, async (_event, id: number, path: string) => {
     requireDatabase()
     if (!Number.isInteger(id)) {
       throw new BizError('BAD_REQUEST', '目录 id 不对')
     }
-    const updated = await relocateRoot(id, path, paths.categoryHomeOverride)
+    const updated = await relocateRoot(id, path, paths.categoryHomeOverride, paths.inboxHomeOverride ?? null)
     invalidateRootOnlineCache(id)
     return updated
   })
   handle(IpcChannel.libraryListFolders, async (_event, parent: string | null) => {
     requireDatabase()
-    return listFolders(parent, paths.categoryHomeOverride)
+    return listFolders(parent, paths.categoryHomeOverride, paths.inboxHomeOverride ?? null)
   })
 
   handle(IpcChannel.scanStart, async (_event, rootId: number | null) => {
@@ -253,4 +254,21 @@ export function registerGalleryIpc(paths: DataPaths): void {
     await openFileWithDefault(fileId)
   })
   handle(IpcChannel.scanGetState, async () => getScanState())
+  handle(IpcChannel.inboxIngestFiles, async (_event, filePaths: string[]) => {
+    requireDatabase()
+    return ingestFiles(filePaths)
+  })
+  handle(IpcChannel.inboxIngestClipboard, async () => {
+    requireDatabase()
+    return ingestClipboard()
+  })
+  handle(IpcChannel.inboxIngestUrl, async (_event, url: string) => {
+    requireDatabase()
+    return ingestUrl(url)
+  })
+  handle(IpcChannel.inboxGetState, async () => getInboxState())
+  handle(IpcChannel.inboxOpenFolder, async () => {
+    requireDatabase()
+    await openInboxFolder()
+  })
 }

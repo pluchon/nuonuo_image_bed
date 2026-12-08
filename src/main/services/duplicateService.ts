@@ -1,6 +1,6 @@
 import { basename, dirname, extname, join } from 'node:path'
 import { and, asc, eq } from 'drizzle-orm'
-import type { DuplicateFindOptionsDTO, DuplicateGroupVO, DuplicateItemVO, DuplicateScanVO, ThumbState } from '@shared/api'
+import type { DuplicateFindOptionsDTO, DuplicateGroupVO, DuplicateItemVO, DuplicateScanVO, LocationRootKind, ThumbState } from '@shared/api'
 import { pathKey } from '../common/pathUtil'
 import { getLibraryVersion } from '../common/readCache'
 import { EMBEDDING_CONFIG } from '../config/cloudConfig'
@@ -17,7 +17,7 @@ export interface DuplicateSourceRecord {
   imageId: number
   fileId: number
   rootId: number
-  rootKind: 'SOURCE' | 'CATEGORY'
+  rootKind: LocationRootKind
   rootPath: string
   relPath: string
   status: 'NORMAL' | 'MISSING' | 'DELETED'
@@ -114,9 +114,20 @@ function compareSimilarKeep(a: DuplicateSourceRecord, b: DuplicateSourceRecord):
   return a.imageId - b.imageId
 }
 
+function rootKindRank(kind: LocationRootKind): number {
+  switch (kind) {
+    case 'SOURCE':
+      return 0
+    case 'INBOX':
+      return 1
+    case 'CATEGORY':
+      return 2
+  }
+}
+
 function pickRepresentative(records: DuplicateSourceRecord[]): DuplicateSourceRecord {
   return [...records].sort((a, b) => {
-    const kindDiff = (a.rootKind === 'SOURCE' ? 0 : 1) - (b.rootKind === 'SOURCE' ? 0 : 1)
+    const kindDiff = rootKindRank(a.rootKind) - rootKindRank(b.rootKind)
     return kindDiff || compareExactKeep(a, b)
   })[0]
 }

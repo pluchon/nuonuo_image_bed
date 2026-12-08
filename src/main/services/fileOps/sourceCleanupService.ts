@@ -158,7 +158,11 @@ export async function cleanupArchivedSourcesInQueue(rawScope: unknown): Promise<
   if (verifiedRows.length === 0) {
     return { batchId: null, files: 0, images: 0, skipped, protectedUnverified }
   }
-  const deleted = await scheduleDeleteFileRows(verifiedRows, `清理 ${verifiedRows.length} 份已归档源图`, skipped)
+  const deleted = await scheduleDeleteFileRows(
+    verifiedRows,
+    `清理 ${verifiedRows.length} 份已归档源图`,
+    skipped
+  )
   return {
     batchId: deleted.batchId,
     files: verifiedRows.length,

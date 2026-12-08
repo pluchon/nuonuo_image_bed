@@ -1,7 +1,6 @@
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { AiSuggestionVO, GalleryItemVO } from '@shared/api'
 import { setImagesR18 } from '@/api/edit'
-import { copyImageToClipboard } from '@/api/files'
 import { openFileWithDefault, originalUrl, showFileInFolder } from '@/api/gallery'
 import { fetchSuggestions } from '@/api/look'
 import ConfirmDialog from '@/components/dialogs/ConfirmDialog.vue'
@@ -16,6 +15,7 @@ import { useTransferStore } from '@/stores/transfer'
 import { useViewStore } from '@/stores/view'
 import { resolveViewerBarActions, useViewerStore, type ViewerActionId } from '@/stores/viewer'
 import { ICON } from '@/theme/icons'
+import { copyImageWithFeedback } from '@/composables/copyImage'
 import { canShowOriginal, fitScale } from '@/utils/viewerMath'
 import { computeViewerFlip, findThumbnailRect, prefersReducedMotion, type RectBox } from '@/utils/viewerMotion'
 import ViewerHeaderTags from './ViewerHeaderTags.vue'
@@ -118,12 +118,7 @@ export default defineComponent({
     const copyCurrentImage = async (): Promise<void> => {
       const it = item.value
       if (!it) return
-      try {
-        await copyImageToClipboard(it.fileId)
-        toast.show('已复制图片')
-      } catch (err) {
-        toast.show(err instanceof Error ? err.message : String(err), 'error')
-      }
+      await copyImageWithFeedback(it.fileId, it, { successText: '已复制图片' })
     }
 
     const toggleR18 = async (): Promise<void> => {

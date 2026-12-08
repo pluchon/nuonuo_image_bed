@@ -107,7 +107,7 @@
 
             <template v-for="m in store.messages" :key="m.id">
               <div v-if="m.role === 'user'" class="assistant__user">
-                <ImageReferences v-if="m.references?.length" :items="m.references" :previews="previews" />
+                <ImageReferences v-if="m.references?.length" :items="m.references" :previews="previews" :loading-ids="loadingPreviewIds" />
                 <div v-if="m.attachments?.length" class="assistant__attachments">
                   <AttachmentCard v-for="file in m.attachments" :key="file.kind" :file="file" :message-id="m.id" />
                 </div>
@@ -385,7 +385,7 @@
               </div>
             </Transition>
             <input ref="fileRef" class="assistant__file" type="file" accept="image/*,.md,.markdown,text/markdown" multiple @change="onFilePicked" />
-            <ImageReferences v-if="store.references.length" :items="store.references" :previews="previews" removable @remove="store.removeReference" />
+            <ImageReferences v-if="store.references.length" :items="store.references" :previews="previews" :loading-ids="loadingPreviewIds" removable @remove="store.removeReference" />
             <div v-if="store.attachments.length" class="assistant__attachments">
               <AttachmentCard v-for="file in store.attachments" :key="file.kind" class="assistant__attach" :file="file" removable @remove="removeAttachment(file.kind)" />
             </div>

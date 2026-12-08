@@ -23,6 +23,17 @@ export const inCategorySql = sql`exists (
     and ${col(libraryRoot.kind)} = 'CATEGORY'
 )`
 
+// 至少有一个未删除的源目录或类目录文件位置（仅存在于暂存箱的图片不混入后台自动看图与 AI 建议队列）
+export const inLibraryRootSql = sql`exists (
+  select 1 from ${imageFile}
+  join ${libraryRoot} on ${col(libraryRoot.id)} = ${col(imageFile.rootId)}
+  where ${col(imageFile.imageId)} = ${col(image.id)}
+    and ${col(imageFile.deleteState)} = 0
+    and ${col(imageFile.status)} <> 'DELETED'
+    and ${col(libraryRoot.deleteState)} = 0
+    and ${col(libraryRoot.kind)} in ('SOURCE', 'CATEGORY')
+)`
+
 export const hasAcceptedTagSql = sql`exists (
   select 1 from ${imageTag}
   where ${col(imageTag.imageId)} = ${col(image.id)}

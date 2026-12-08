@@ -30,8 +30,9 @@
       </div>
 
       <template v-if="detail">
-        <!-- “AI 建议”视图里：诺诺的建议 -->
-      <AiSuggestCard v-if="aiView" :image-id="detail.imageId" :is-r18="detail.isR18" />
+
+      <!-- “AI 建议”或“暂存箱”视图里：原位显示诺诺的建议 -->
+      <AiSuggestCard v-if="showSuggestCard" :image-id="detail.imageId" :is-r18="detail.isR18" />
 
       <div class="detail-panel__block">
         <div class="detail-panel__row-head">
@@ -107,34 +108,40 @@
           <button
             class="detail-panel__open"
             type="button"
-            :aria-label="isArchived ? '打开类目录位置' : '打开源目录'"
+            :aria-label="`打开${locKindLabel(loc.rootKind)}`"
             :disabled="loc.offline"
             @click="onShowLocation(loc.fileId)"
           >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1.5" /><path d="M3 7v10a2 2 0 0 0 2 2h12.5l3-8H7.5L5 17" /></svg>
           </button>
-          <span class="detail-panel__loc-kind" :class="{ 'detail-panel__loc-kind--cat': isArchived }">{{ isArchived ? '类目录' : '源目录' }}</span>
-          <span class="detail-panel__path-text">{{ isArchived ? (loc.relPath || loc.path) : loc.path }}</span>
+          <span
+            class="detail-panel__loc-kind"
+            :class="{
+              'detail-panel__loc-kind--cat': loc.rootKind === 'CATEGORY',
+              'detail-panel__loc-kind--inbox': loc.rootKind === 'INBOX'
+            }"
+          >{{ locKindLabel(loc.rootKind) }}</span>
+          <span class="detail-panel__path-text">{{ loc.rootKind === 'CATEGORY' ? (loc.relPath || loc.path) : loc.path }}</span>
         </div>
-        <template v-if="isArchived && sourceLocations.length > 0">
-          <div v-for="src in sourceLocations" :key="src.fileId" class="detail-panel__path detail-panel__path--copy">
+        <template v-if="isArchived && copyLocations.length > 0">
+          <div v-for="copy in copyLocations" :key="copy.fileId" class="detail-panel__path detail-panel__path--copy">
             <button
               class="detail-panel__open"
               type="button"
-              aria-label="打开源目录副本"
-              :disabled="src.offline"
-              @click="onShowLocation(src.fileId)"
+              :aria-label="`打开${copyKindLabel(copy.rootKind)}`"
+              :disabled="copy.offline"
+              @click="onShowLocation(copy.fileId)"
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1.5" /><path d="M3 7v10a2 2 0 0 0 2 2h12.5l3-8H7.5L5 17" /></svg>
             </button>
-            <span class="detail-panel__loc-kind">源副本</span>
-            <span class="detail-panel__path-text">{{ src.path }}</span>
+            <span class="detail-panel__loc-kind" :class="{ 'detail-panel__loc-kind--inbox': copy.rootKind === 'INBOX' }">{{ copyKindLabel(copy.rootKind) }}</span>
+            <span class="detail-panel__path-text">{{ copy.path }}</span>
             <button
               class="detail-panel__path-del"
               type="button"
-              aria-label="清理源目录副本"
-              :disabled="!hasHealthyCategory || src.offline || src.missing || cleanupBusy"
-              @click="cleanSourceCopy(src.fileId)"
+              :aria-label="`清理${copy.rootKind === 'INBOX' ? '暂存箱副本' : '源目录副本'}`"
+              :disabled="!hasHealthyCategory || copy.offline || copy.missing || cleanupBusy"
+              @click="cleanSourceCopy(copy.fileId, copy.rootKind)"
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
             </button>
@@ -166,7 +173,7 @@
             type="button"
             :disabled="singleBusy || detail.isR18 || look.isActive(detail.imageId)"
             @click="relookSingle"
-          >再看看</button>
+          >{{ detail.hasLooked ? '再看看' : '看一看' }}</button>
         </div>
       </div>
 
@@ -188,6 +195,8 @@
         </div>
       </div>
       </template>
+
+      <span v-else-if="gallery.detailError" class="detail-panel__error">{{ gallery.detailError }}</span>
     </template>
 
     <span v-else-if="gallery.detailError" class="detail-panel__error">{{ gallery.detailError }}</span>

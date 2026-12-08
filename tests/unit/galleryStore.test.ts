@@ -184,12 +184,13 @@ function makeDetail(item: GalleryItemVO, overrides: Partial<ImageDetailVO> = {})
         offline: false
       }
     ],
+    hasLooked: false,
     ...overrides
   }
 }
 
 const emptyOverview: LibraryOverviewVO = {
-  counts: { total: 0, tagged: 0, untagged: 0, recent: 0, r18: 0, tags: 0, aiSuggest: 0 },
+  counts: { total: 0, tagged: 0, untagged: 0, recent: 0, r18: 0, tags: 0, aiSuggest: 0, inbox: 0 },
   sources: [],
   categories: [],
   lastScanAt: null

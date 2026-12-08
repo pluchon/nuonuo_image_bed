@@ -1,13 +1,17 @@
-import { computed, defineComponent, nextTick, watch } from 'vue'
+import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { DirNodeVO, FolderRefDTO, SourceRootVO } from '@shared/api'
 import { DIR_NAME_MAX } from '@shared/api'
 import { charCount, folderKey, MAX_TREE_RENDER_DEPTH, toDirRef, useFoldersStore } from '@/stores/folders'
 import { useGalleryStore } from '@/stores/gallery'
+import { useInboxStore } from '@/stores/inbox'
 import { useLibraryStore } from '@/stores/library'
 import { usePickerStore } from '@/stores/picker'
 import { useScanStore } from '@/stores/scan'
 import { sameDir, useViewStore, type DirRef, type GalleryView, type MainPage } from '@/stores/view'
 import { ICON } from '@/theme/icons'
+import { extractDroppedImageUrl, hasWebImageDrag } from '@/utils/webImageDrop'
+
+const ICON_INBOX = 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM2 13h6l1.5 2.5h5L16 13h6'
 
 // 目录树的连线：一段竖线或一个圆角拐角（照原型 guidesOf）
 export interface Guide {
@@ -89,7 +93,7 @@ function guidesOf(depth: number, cont: boolean[], isLast: boolean, hasChildren =
   return g
 }
 
-// 侧栏：图库、源目录、类目录、整理、AI 玻璃卡片；源目录和类目录是可展开的树
+// 侧栏：图库、源目录、类目录、整理、AI、随手存玻璃卡片；源目录和类目录是可展开的树
 export default defineComponent({
   name: 'SideNav',
   setup() {
@@ -99,6 +103,7 @@ export default defineComponent({
     const scan = useScanStore()
     const folders = useFoldersStore()
     const gallery = useGalleryStore()
+    const inbox = useInboxStore()
 
     const num = (n: number | undefined): string => String(n ?? 0)
     const itemRow = (
@@ -254,6 +259,11 @@ export default defineComponent({
       ]
     })
 
+    const inboxRows = computed<NavRow[]>(() => {
+      const c = library.overview?.counts
+      return [viewRow('inbox', '暂存箱', c?.inbox, ICON_INBOX, 'var(--c-i-3F8F7B)')]
+    })
+
     const addSource = { label: '导入源目录', run: (): void => void picker.openImport(), disabled: false }
     const addCategory = { label: '新建类目录', run: (): void => void folders.startCreate({ kind: 'category', path: '' }), disabled: false }
 
@@ -262,7 +272,8 @@ export default defineComponent({
       { title: '源目录', dot: 'var(--c-b-3F8F7B)', add: addSource, rows: sourceRows.value, hint: '还没有源目录' },
       { title: '类目录', dot: 'var(--c-b-D86F95)', add: addCategory, rows: categoryRows.value, hint: '还没有类目录' },
       { title: '整理', dot: 'var(--c-b-B8732E)', add: null, rows: organizeRows.value, hint: '' },
-      { title: 'AI', dot: '#5B8DEF', add: null, rows: aiRows.value, hint: '' }
+      { title: 'AI', dot: '#5B8DEF', add: null, rows: aiRows.value, hint: '' },
+      { title: '随手存', dot: 'var(--c-b-3F8F7B)', add: null, rows: inboxRows.value, hint: '' }
     ])
 
     const itemStyle = (row: NavRow): Record<string, string> | undefined => {
@@ -327,8 +338,38 @@ export default defineComponent({
       }
     }
 
+    const inboxMenu = ref<{ x: number; y: number } | null>(null)
+
+    const closeInboxMenu = (): void => {
+      inboxMenu.value = null
+    }
+
+    const openInboxDir = (): void => {
+      inboxMenu.value = null
+      void inbox.openFolder()
+    }
+
+    const onMenuEscape = (e: KeyboardEvent): void => {
+      if (inboxMenu.value && e.key === 'Escape') {
+        inboxMenu.value = null
+      }
+    }
+    window.addEventListener('keydown', onMenuEscape)
+    onBeforeUnmount(() => window.removeEventListener('keydown', onMenuEscape))
+
     // 右键：菜单贴在这一行下方（尖角指向这一行）
     const onContextMenu = (row: NavRow, e: MouseEvent): void => {
+      if (row.viewTarget === 'inbox') {
+        e.preventDefault()
+        folders.closeMenu()
+        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+        inboxMenu.value = {
+          x: Math.min(window.innerWidth - 200, rect.left + 6),
+          y: Math.min(window.innerHeight - 130, rect.bottom + 8)
+        }
+        return
+      }
+      inboxMenu.value = null
       if (!row.ref) {
         return
       }
@@ -379,10 +420,19 @@ export default defineComponent({
       () => void folders.refresh()
     )
 
-    // 拖放：只有源目录（含子文件夹）接收；直接拖是复制，按住 Ctrl 是移动
+    // 拖放：源目录接收内部图库拖拽；暂存箱接收网页图片拖拽
     const dropOk = (row: NavRow): boolean => row.ref?.kind === 'source' && gallery.dragging.length > 0
+    const inboxWebDropOk = (row: NavRow, e: DragEvent): boolean =>
+      row.viewTarget === 'inbox' && gallery.dragging.length === 0 && hasWebImageDrag(e.dataTransfer)
 
     const onDragOver = (row: NavRow, e: DragEvent): void => {
+      if (inboxWebDropOk(row, e)) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+        gallery.dropKey = row.key
+        return
+      }
       if (!dropOk(row)) {
         return
       }
@@ -398,6 +448,14 @@ export default defineComponent({
       }
     }
     const onDrop = (row: NavRow, e: DragEvent): void => {
+      if (inboxWebDropOk(row, e)) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (gallery.dropKey === row.key) gallery.dropKey = null
+        const url = extractDroppedImageUrl(e.dataTransfer)
+        if (url) void inbox.ingestUrl(url)
+        return
+      }
       if (!dropOk(row) || !row.ref) {
         return
       }
@@ -412,15 +470,20 @@ export default defineComponent({
       categoryRows,
       organizeRows,
       aiRows,
+      inboxRows,
       folders,
       gallery,
+      inbox,
       maxName: DIR_NAME_MAX,
       draftLen,
+      inboxMenu,
       itemStyle,
       isActiveRow,
       onRowClick,
       onToggle,
       onContextMenu,
+      closeInboxMenu,
+      openInboxDir,
       onDraft,
       onDraftKey,
       onDraftBlur,

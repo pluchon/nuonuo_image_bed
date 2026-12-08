@@ -16,6 +16,8 @@ export interface DataPaths {
   lockFile: string
   // 环境变量指定的类目录位置；为空时由设置或默认值决定
   categoryHomeOverride: string | null
+  // 环境变量指定的随手存（暂存箱）位置；为空时由默认位置决定
+  inboxHomeOverride?: string | null
 }
 
 // 数据目录：设了 LTM_DATA_DIR 就用它（开发和测试隔离），否则固定为 %APPDATA%\LocalToolManage
@@ -30,6 +32,12 @@ export function resolveCategoryHomeOverride(env: NodeJS.ProcessEnv): string | nu
   return fromEnv ? resolve(fromEnv) : null
 }
 
+// 环境变量指定的随手存（暂存箱）位置
+export function resolveInboxHomeOverride(env: NodeJS.ProcessEnv): string | null {
+  const fromEnv = env.LTM_INBOX_HOME?.trim()
+  return fromEnv ? resolve(fromEnv) : null
+}
+
 // 由数据目录推出各子目录，并确保存在（pgdata 交给 PGlite 自己建）
 export function buildDataPaths(root: string, env: NodeJS.ProcessEnv): DataPaths {
   const paths: DataPaths = {
@@ -41,7 +49,8 @@ export function buildDataPaths(root: string, env: NodeJS.ProcessEnv): DataPaths 
     logs: join(root, 'logs'),
     backgrounds: join(root, 'backgrounds'),
     lockFile: join(root, 'ltm.lock'),
-    categoryHomeOverride: resolveCategoryHomeOverride(env)
+    categoryHomeOverride: resolveCategoryHomeOverride(env),
+    inboxHomeOverride: resolveInboxHomeOverride(env)
   }
   for (const dir of [paths.root, paths.thumbs, paths.models, paths.logs]) {
     mkdirSync(dir, { recursive: true })

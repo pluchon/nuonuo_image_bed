@@ -1,18 +1,19 @@
 import { and, asc, between, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm'
-import type { ColorBucket, MoreFilterDTO } from '@shared/api'
+import type { ColorBucket, LocationRootKind, MoreFilterDTO } from '@shared/api'
 import type { SortKey } from '@shared/settings'
 import { getDatabase } from '../db/client'
 import { col, likeEscape } from '../db/sqlUtil'
-import { image, imageFile, imageTag, libraryRoot, tag } from '../db/schema'
+import { image, imageAiResult, imageFile, imageTag, libraryRoot, tag } from '../db/schema'
 import { hasPendingR18Review, hasPendingSuggestion } from './aiResultRepository'
 import { categoryPosition, confirmedForSearch, type AiSearchFilter } from './aiSearchRepository'
+import { inCategorySql, inLibraryRootSql } from './imagePredicates'
 
 // 网格查询的一行：一个文件位置连同它的图片
 export interface GalleryRow {
   imageId: number
   fileId: number
   rootId: number
-  rootKind: 'SOURCE' | 'CATEGORY'
+  rootKind: LocationRootKind
   rootName: string
   rootPath: string
   relPath: string
@@ -29,6 +30,8 @@ export interface GalleryRow {
   createTime: Date
   takenAt: Date | null
   dominantColors: ColorBucket[] | null
+  archived: boolean
+  hasPendingAi: boolean
 }
 
 // 查询条件（服务层已经校验和规范化过）
@@ -184,7 +187,9 @@ const ROW_COLUMNS = {
   tagged: taggedExpr,
   createTime: image.createTime,
   takenAt: image.takenAt,
-  dominantColors: image.dominantColors
+  dominantColors: image.dominantColors,
+  archived: sql<boolean>`${inCategorySql}`,
+  hasPendingAi: sql<boolean>`${hasPendingSuggestion}`
 }
 
 
@@ -214,7 +219,7 @@ export async function findGalleryRows(f: GalleryFilter): Promise<GalleryRow[]> {
   } else if (f.scope === 'r18') {
     conds.push(eq(image.isR18, true))
   } else if (f.scope === 'ai') {
-    conds.push(hasPendingSuggestion)
+    conds.push(and(hasPendingSuggestion, inLibraryRootSql))
   }
   if (f.rootId !== undefined) {
     conds.push(eq(imageFile.rootId, f.rootId))
@@ -357,11 +362,34 @@ export async function findRowsByFileIds(fileIds: number[]): Promise<GalleryRow[]
     .orderBy(imageFile.id)
 }
 
-// 一张图的拍摄信息和分级来源（详情面板用）
-export async function findImageExtras(imageId: number): Promise<{ exif: unknown; ratingSource: 'MODEL' | 'MANUAL' | null; r18Pending: boolean }> {
+const hasLookedSql = sql<boolean>`exists (
+  select 1 from ${imageAiResult}
+  where ${col(imageAiResult.imageId)} = ${col(image.id)}
+    and ${col(imageAiResult.deleteState)} = 0
+    and ${col(imageAiResult.kind)} <> 'ORGANIZE'
+)`
+
+// 一张图的拍摄信息、分级来源与是否已看图（详情面板用）
+export async function findImageExtras(
+  imageId: number
+): Promise<{ exif: unknown; ratingSource: 'MODEL' | 'MANUAL' | null; r18Pending: boolean; hasLooked: boolean }> {
   const { db } = getDatabase()
-  const [row] = await db.select({ exif: image.exif, ratingSource: image.ratingSource, r18Pending: hasPendingR18Review }).from(image).where(eq(image.id, imageId)).limit(1)
-  return { exif: row?.exif ?? null, ratingSource: row?.ratingSource ?? null, r18Pending: row?.r18Pending ?? false }
+  const [row] = await db
+    .select({
+      exif: image.exif,
+      ratingSource: image.ratingSource,
+      r18Pending: hasPendingR18Review,
+      hasLooked: hasLookedSql
+    })
+    .from(image)
+    .where(eq(image.id, imageId))
+    .limit(1)
+  return {
+    exif: row?.exif ?? null,
+    ratingSource: row?.ratingSource ?? null,
+    r18Pending: row?.r18Pending ?? false,
+    hasLooked: row?.hasLooked ?? false
+  }
 }
 
 // 按 id 查一个文件位置的绝对路径所需信息
@@ -380,7 +408,7 @@ export async function findFileLocation(fileId: number): Promise<{ rootPath: stri
 export async function countUntaggedByDir(): Promise<Array<{ rootId: number; kind: 'SOURCE' | 'CATEGORY'; name: string; top: string; n: number }>> {
   const { db } = getDatabase()
   const top = sql<string>`case when ${libraryRoot.kind} = 'CATEGORY' then split_part(${imageFile.relPath}, '\\', 1) else '' end`
-  return db
+  const rows = await db
     .select({
       rootId: libraryRoot.id,
       kind: libraryRoot.kind,
@@ -397,6 +425,7 @@ export async function countUntaggedByDir(): Promise<Array<{ rootId: number; kind
         ne(imageFile.status, 'DELETED'),
         eq(image.deleteState, 0),
         eq(libraryRoot.deleteState, 0),
+        inArray(libraryRoot.kind, ['SOURCE', 'CATEGORY']),
         sql`not ${taggedExpr}`,
         // 类目录根下直接放的文件不属于任何类目录
         sql`(${libraryRoot.kind} = 'SOURCE' or strpos(${imageFile.relPath}, '\\') > 0)`
@@ -404,4 +433,5 @@ export async function countUntaggedByDir(): Promise<Array<{ rootId: number; kind
     )
     .groupBy(libraryRoot.id, libraryRoot.kind, libraryRoot.name, top)
     .orderBy(libraryRoot.id, top)
+  return rows.flatMap((r) => (r.kind === 'SOURCE' || r.kind === 'CATEGORY' ? [{ ...r, kind: r.kind }] : []))
 }

@@ -64,7 +64,7 @@ function makeGallery(id: number): GalleryListVO {
 
 function makeOverview(total: number): LibraryOverviewVO {
   return {
-    counts: { total, tagged: total, untagged: 0, recent: total, r18: 0, tags: 1, aiSuggest: 0 },
+    counts: { total, tagged: total, untagged: 0, recent: total, r18: 0, tags: 1, aiSuggest: 0, inbox: 0 },
     sources: [],
     categories: [],
     lastScanAt: null
@@ -88,7 +88,8 @@ function makeDetail(id: number): ImageDetailVO {
         missing: false,
         offline: false
       }
-    ]
+    ],
+    hasLooked: false
   }
 }
 

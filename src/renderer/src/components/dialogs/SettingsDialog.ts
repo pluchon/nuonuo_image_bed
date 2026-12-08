@@ -1,5 +1,5 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ACCENT_COLORS, SCAN_FORMATS, type AppSettings, type BackgroundKey, type ScanFormat } from '@shared/settings'
+import { ACCENT_COLORS, isValidQuickSaveHotkey, SCAN_FORMATS, type AppSettings, type BackgroundKey, type ScanFormat } from '@shared/settings'
 import { backgroundUrl } from '@/api/settings'
 import { useGalleryStore } from '@/stores/gallery'
 import { useLibraryStore } from '@/stores/library'
@@ -38,6 +38,30 @@ const CHECK_MS = 1200
 // 滑块松手前不写库，停下这么久后保存
 const SAVE_DELAY_MS = 250
 
+const MODIFIER_KEYS = new Set(['Control', 'Shift', 'Alt', 'Meta'])
+
+function keyFromEvent(e: KeyboardEvent): string | null {
+  if (/^Key([A-Z])$/.test(e.code)) return e.code.slice(3)
+  if (/^Digit([0-9])$/.test(e.code)) return e.code.slice(5)
+  if (/^F([1-9]|1[0-2])$/.test(e.code)) return e.code
+  if (e.code === 'Space') return 'Space'
+  if (e.code === 'Insert') return 'Insert'
+  if (e.code === 'ArrowUp') return 'Up'
+  if (e.code === 'ArrowDown') return 'Down'
+  if (e.code === 'ArrowLeft') return 'Left'
+  if (e.code === 'ArrowRight') return 'Right'
+  const upper = e.key.toUpperCase()
+  return /^[A-Z0-9]$/.test(upper) ? upper : null
+}
+
+function formatHotkey(raw: string): string[] {
+  return raw
+    .split('+')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((part) => (part === 'CommandOrControl' || part === 'Control' ? 'Ctrl' : part))
+}
+
 // 设置弹窗（照原型 setDlg）：900×620 磨砂玻璃，左侧分类、右侧分组卡片
 export default defineComponent({
   components: { AiPolicySettings, ConfirmDialog },
@@ -50,6 +74,7 @@ export default defineComponent({
     const toast = useToastStore()
 
     const update = ref<UpdatePhase>('idle')
+    const capturingHotkey = ref(false)
     const closeRef = ref<HTMLButtonElement | null>(null)
     let updateTimer: ReturnType<typeof setTimeout> | null = null
     let saveTimer: ReturnType<typeof setTimeout> | null = null
@@ -206,12 +231,41 @@ export default defineComponent({
       downOnMask = false
     }
     const close = (): void => {
+      capturingHotkey.value = false
       flushPending()
       ai.persistCredentials()
       settings.closeDialog()
     }
 
+    const startHotkeyCapture = (): void => {
+      capturingHotkey.value = true
+    }
+
     const onKey = (e: KeyboardEvent): void => {
+      if (capturingHotkey.value) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (e.key === 'Escape') {
+          capturingHotkey.value = false
+          return
+        }
+        if (MODIFIER_KEYS.has(e.key)) {
+          return
+        }
+        const mods: string[] = []
+        if (e.ctrlKey || e.metaKey) mods.push('CommandOrControl')
+        if (e.altKey) mods.push('Alt')
+        if (e.shiftKey) mods.push('Shift')
+        const mainKey = keyFromEvent(e)
+        const acc = mainKey ? [...mods, mainKey].join('+') : ''
+        if (!isValidQuickSaveHotkey(acc)) {
+          toast.show('请使用修饰键（如 Ctrl / Alt）加字母或数字组合', 'error')
+          return
+        }
+        capturingHotkey.value = false
+        save({ quickSaveHotkey: acc })
+        return
+      }
       if (backup.restoreAsk.value) return
       if (settings.dialogOpen && e.key === 'Escape') {
         e.preventDefault()
@@ -229,11 +283,13 @@ export default defineComponent({
       (open) => {
         if (open) {
           update.value = 'idle'
+          capturingHotkey.value = false
           prewarmOppositeBackdrop()
           void backup.loadInfo()
           if (settings.tab === 'ai' && !ai.credentialStatus.value) void ai.loadCredentials()
           setTimeout(() => closeRef.value?.focus())
         } else {
+          capturingHotkey.value = false
           ai.persistCredentials()
         }
       }
@@ -242,6 +298,7 @@ export default defineComponent({
     watch(
       () => settings.tab,
       (tab, previous) => {
+        capturingHotkey.value = false
         if (previous === 'ai') ai.persistCredentials()
         if (settings.dialogOpen && tab === 'look') prewarmOppositeBackdrop()
         if (settings.dialogOpen && (tab === 'data' || tab === 'library')) void backup.loadInfo()
@@ -286,6 +343,9 @@ export default defineComponent({
       bgTiles,
       updateUi,
       update,
+      capturingHotkey,
+      formatHotkey,
+      startHotkeyCapture,
       closeRef,
       save,
       pickAccent,
